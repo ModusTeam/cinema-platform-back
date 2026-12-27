@@ -44,7 +44,12 @@ public class GrpcLoyaltyService(
             string.IsNullOrWhiteSpace(response.TierExpiresAt) ? null : response.TierExpiresAt,
             string.IsNullOrWhiteSpace(response.BalanceExpiresAt) ? null : response.BalanceExpiresAt,
             response.IsBirthdayWeek,
-            response.GoldUpgradeAvailable);
+            response.GoldUpgradeAvailable,
+            string.IsNullOrWhiteSpace(response.GoldUpgradeStatusReason)
+                ? (response.GoldUpgradeAvailable ? "available" : "not_eligible")
+                : response.GoldUpgradeStatusReason,
+            string.IsNullOrWhiteSpace(response.GoldUpgradeOrderId) ? null : response.GoldUpgradeOrderId,
+            response.PreviousMonthPendingGoldOrderIds.ToList());
     }
 
 
@@ -333,7 +338,39 @@ public class GrpcLoyaltyService(
         }
     }
 
-
+    public async Task<AdminGoldCompensationDto> CompensateGoldLossAsync(
+        string compensationId, Guid userId, Guid orderId, string adminId, int points, string reason, CancellationToken ct)
+    {
+        try
+        {
+            var request = new CompensateGoldLossRequest
+            {
+                CompensationId = compensationId,
+                UserId = userId.ToString(),
+                OrderId = orderId.ToString(),
+                AdminId = adminId,
+                Points = points,
+                Reason = reason
+            };
+            var response = await client.CompensateGoldLossAsync(request, headers: BuildMetadata(), cancellationToken: ct);
+            return new AdminGoldCompensationDto(
+                response.CompensationId,
+                Guid.Parse(response.UserId),
+                Guid.Parse(response.OrderId),
+                response.Points,
+                response.Balance,
+                response.Tier,
+                response.Success);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.AlreadyExists)
+        {
+            throw new IdempotencyConflictException(ex.Status.Detail);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument)
+        {
+            throw new ArgumentException(ex.Status.Detail);
+        }
+    }
 }
 
 

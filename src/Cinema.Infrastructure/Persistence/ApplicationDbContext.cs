@@ -4,6 +4,7 @@ using Cinema.Scheduling.Infrastructure.Persistence.Configurations;
 using Cinema.Orders.Infrastructure.Persistence.Configurations;
 using Cinema.Tickets.Infrastructure.Persistence.Configurations;
 using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Common.Notifications;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Common;
 using Cinema.Infrastructure.Persistence.Converters;
@@ -36,6 +37,7 @@ public partial class ApplicationDbContext(DbContextOptions<ApplicationDbContext>
     public DbSet<ReservationReceipt> ReservationReceipts { get; init; }
     public DbSet<RefundOperation> RefundOperations { get; init; }
     public DbSet<PaidCancellation> PaidCancellations { get; init; }
+    public DbSet<NotificationDelivery> NotificationDeliveries { get; init; }
     public DbSet<Ticket> Tickets { get; init; }
     public DbSet<SeatLock> SeatLocks { get; init; }
 

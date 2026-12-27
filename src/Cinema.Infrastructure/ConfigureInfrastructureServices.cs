@@ -143,6 +143,8 @@ public static class ConfigureInfrastructureServices
     {
         services.Configure<SmtpSettings>(configuration.GetSection(SmtpSettings.SectionName));
         services.AddTransient<IEmailService, SmtpEmailService>();
+        services.AddTransient<Cinema.Application.Common.Notifications.INotificationEmailSender, SmtpNotificationEmailSender>();
+        services.AddScoped<Cinema.Application.Common.Notifications.INotificationDeliveryService, NotificationDeliveryService>();
 
         services.AddOptions<FrontendSettings>()
             .Bind(configuration.GetSection(FrontendSettings.SectionName))

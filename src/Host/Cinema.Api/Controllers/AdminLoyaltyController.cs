@@ -91,7 +91,62 @@ namespace Cinema.Api.Controllers.Admin
                 return BadRequest(new { message = ex.Message }); 
             }
         }
+
+        [HttpPost("gold-compensations")]
+        public async Task<IActionResult> CompensateGoldLoss(
+            [FromBody] CompensateGoldLossRequestDto dto,
+            [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
+        {
+            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                          ?? User.FindFirst("sub")?.Value;
+            if (string.IsNullOrWhiteSpace(adminId))
+                return Unauthorized();
+
+            var compensationId = !string.IsNullOrWhiteSpace(dto.CompensationId)
+                ? dto.CompensationId
+                : idempotencyKey;
+            if (string.IsNullOrWhiteSpace(compensationId))
+                return BadRequest(new { code = "AdminLoyalty.CompensationIdRequired", message = "CompensationId or Idempotency-Key header is required." });
+
+            try
+            {
+                var result = await _mediator.Send(new CompensateGoldLossCommand(
+                    compensationId, dto.UserId, dto.OrderId, adminId, dto.Points, dto.Reason));
+                return Ok(result);
+            }
+            catch (IdempotencyConflictException ex)
+            {
+                var problem = new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Conflict",
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path
+                };
+                problem.Extensions["code"] = "AdminLoyalty.CompensationConflict";
+                problem.Extensions["traceId"] = HttpContext.TraceIdentifier;
+                return Conflict(problem);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { code = "Order.NotFound", message = ex.Message });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { code = "AdminLoyalty.GoldLossNotProven", message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { code = "AdminLoyalty.InvalidCompensation", message = ex.Message });
+            }
+        }
     }
     public record GrantVipRequestDto(string Reason);
     public record ModifyPointsRequestDto([property: JsonRequired] Guid UserId, [property: JsonRequired] int Points, string Reason);
+    public record CompensateGoldLossRequestDto(
+        [property: JsonRequired] Guid UserId,
+        [property: JsonRequired] Guid OrderId,
+        [property: JsonRequired] int Points,
+        string Reason,
+        string? CompensationId = null);
 }

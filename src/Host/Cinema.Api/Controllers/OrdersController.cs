@@ -82,9 +82,12 @@ public class OrdersController : ApiController
     }
 
     [HttpGet]
-    public async Task<ActionResult<List<OrderDto>>> GetMyOrders()
+    public async Task<ActionResult<List<OrderDto>>> GetMyOrders(
+        [FromQuery] int? limit = null,
+        [FromQuery] int? skip = null,
+        [FromQuery] string? cursor = null)
     {
-        var result = await Mediator.Send(new GetMyOrdersQuery());
+        var result = await Mediator.Send(new GetMyOrdersQuery(limit, skip, cursor));
         return HandleResult(result);
     }
     

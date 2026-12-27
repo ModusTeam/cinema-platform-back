@@ -81,7 +81,10 @@ public record LoyaltyProfileDto(
     string? TierExpiresAt,
     string? BalanceExpiresAt,
     bool IsBirthdayWeek,
-    bool GoldUpgradeAvailable);
+    bool GoldUpgradeAvailable,
+    string GoldUpgradeStatusReason = "not_eligible",
+    string? GoldUpgradeOrderId = null,
+    IReadOnlyCollection<string>? PreviousMonthPendingGoldOrderIds = null);
 
 public record LoyaltyTransactionHistoryDto(
     IReadOnlyCollection<LoyaltyTransactionDto> Transactions,

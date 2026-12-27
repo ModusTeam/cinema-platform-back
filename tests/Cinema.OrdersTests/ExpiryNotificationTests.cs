@@ -1,0 +1,162 @@
+using System.Text.Json;
+using Cinema.Application.Common.Contracts;
+using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Common.Notifications;
+using Cinema.Catalog.Domain.Entities;
+using Cinema.Domain.Entities;
+using Cinema.Infrastructure.Messaging.Consumers;
+using Cinema.Infrastructure.Persistence;
+using Cinema.Infrastructure.Services;
+using FluentAssertions;
+using MassTransit;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using Xunit;
+
+namespace Cinema.OrdersTests;
+
+public class ExpiryNotificationTests
+{
+    [Fact]
+    public async Task ExpiryDeliveryRetry_Deduplicates_Retries_Quarantines_And_ManualReplays_With_Relevance_Check()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User
+        {
+            Id = userId,
+            FirstName = "Olena",
+            Email = "olena@cinema.test",
+            UserName = "olena@cinema.test"
+        });
+        await context.SaveChangesAsync(ct);
+
+        var clock = new MutableClock(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
+        var expiresAt = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+        var notificationId = Guid.NewGuid();
+        var emailSender = Substitute.For<INotificationEmailSender>();
+        var loyalty = Substitute.For<ILoyaltyService>();
+        loyalty.GetUserLoyaltyAsync(userId, Arg.Any<CancellationToken>()).Returns((300, "SILVER"));
+
+        var service = new NotificationDeliveryService(
+            context, emailSender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);
+        var consumer = new PointsExpiringConsumer(service, NullLogger<PointsExpiringConsumer>.Instance);
+
+        var payload = new PointsExpiringPayload(userId, 300, expiresAt, notificationId, "30d");
+        var consumeCtx = Substitute.For<ConsumeContext<PointsExpiringMessage>>();
+        consumeCtx.Message.Returns(new PointsExpiringMessage("loyalty.points_expiring", payload));
+        consumeCtx.CancellationToken.Returns(ct);
+
+        // Duplicate broker delivery creates only ONE durable delivery intent before ACK, with 0 inline SMTP calls.
+        await consumer.Consume(consumeCtx);
+        await consumer.Consume(consumeCtx);
+
+        (await context.NotificationDeliveries.CountAsync(ct)).Should().Be(1);
+        await emailSender.DidNotReceiveWithAnyArgs().SendAsync(default!, default!, default!, ct);
+
+        // SMTP outage causes bounded retries with exponential backoff, then Quarantine.
+        emailSender.SendAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("SMTP connection refused")));
+
+        for (int attempt = 1; attempt <= 5; attempt++)
+        {
+            await service.ProcessDueDeliveriesAsync(ct);
+            clock.Advance(TimeSpan.FromMinutes(10));
+        }
+
+        var quarantined = await context.NotificationDeliveries.SingleAsync(ct);
+        quarantined.Status.Should().Be(NotificationDeliveryStatus.Quarantined);
+        quarantined.Attempts.Should().Be(5);
+        quarantined.QuarantinedAtUtc.Should().NotBeNull();
+
+        // SMTP recovers -> operator triggers manual replay -> succeeds once and delivers email.
+        int sentCount = 0;
+        emailSender.SendAsync("olena@cinema.test", Arg.Any<string>(), Arg.Is<string>(b => b.Contains("300")), Arg.Any<CancellationToken>())
+            .Returns(_ => { sentCount++; return Task.CompletedTask; });
+
+        var replayed = await service.ManualReplayAsync(quarantined.Id, ct);
+        replayed.Should().BeTrue();
+        sentCount.Should().Be(1);
+
+        var delivered = await context.NotificationDeliveries.SingleAsync(ct);
+        delivered.Status.Should().Be(NotificationDeliveryStatus.Delivered);
+        delivered.DeliveredAtUtc.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task ExpiryDelivery_Skips_Stale_Reminder_When_Balance_Dropped_To_Zero_Or_Expired()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, FirstName = "Ivan", Email = "ivan@cinema.test", UserName = "ivan@cinema.test" });
+        await context.SaveChangesAsync(ct);
+
+        var clock = new MutableClock(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
+        var emailSender = Substitute.For<INotificationEmailSender>();
+        var loyalty = Substitute.For<ILoyaltyService>();
+        loyalty.GetUserLoyaltyAsync(userId, Arg.Any<CancellationToken>()).Returns((0, "BRONZE"));
+
+        var service = new NotificationDeliveryService(
+            context, emailSender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);
+
+        var payload = new PointsExpiringPayload(userId, 200, new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc), Guid.NewGuid(), "30d");
+        await service.EnqueueAsync(payload.NotificationId!.Value, "email", "loyalty.points_expiring", userId, JsonSerializer.Serialize(payload), ct);
+
+        await service.ProcessDueDeliveriesAsync(ct);
+
+        var delivery = await context.NotificationDeliveries.SingleAsync(ct);
+        delivery.Status.Should().Be(NotificationDeliveryStatus.SkippedStale);
+        await emailSender.DidNotReceiveWithAnyArgs().SendAsync(default!, default!, default!, ct);
+    }
+
+    [Fact]
+    public void NotificationDelivery_Fences_Stale_Worker_After_Lease_Takeover()
+    {
+        var now = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var delivery = NotificationDelivery.Create(Guid.NewGuid(), "email", "loyalty.points_expiring", Guid.NewGuid(), "{}", now);
+
+        var lease1 = Guid.NewGuid();
+        delivery.TryClaim(lease1, now, TimeSpan.FromSeconds(30)).Should().BeTrue();
+        var v1 = delivery.OwnerVersion;
+
+        // Lease expires and worker 2 takes over.
+        var lease2 = Guid.NewGuid();
+        delivery.TryClaim(lease2, now.AddSeconds(31), TimeSpan.FromSeconds(30)).Should().BeTrue();
+        var v2 = delivery.OwnerVersion;
+        v2.Should().BeGreaterThan(v1);
+
+        // Stale worker 1 cannot mark Delivered or fail the newer owner's attempt.
+        delivery.MarkDelivered(lease1, v1, now.AddSeconds(32)).Should().BeFalse();
+        delivery.RecordFailure(lease1, v1, "stale error", now.AddSeconds(32)).Should().BeFalse();
+
+        // Active worker 2 succeeds.
+        delivery.MarkDelivered(lease2, v2, now.AddSeconds(33)).Should().BeTrue();
+        delivery.Status.Should().Be(NotificationDeliveryStatus.Delivered);
+    }
+
+    private sealed class MutableClock(DateTime initialUtc) : TimeProvider
+    {
+        private DateTimeOffset _now = new(DateTime.SpecifyKind(initialUtc, DateTimeKind.Utc));
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+
+    private static ApplicationDbContext CreateContext()
+    {
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        return new NotificationTestDbContext(options);
+    }
+
+    private sealed class NotificationTestDbContext(DbContextOptions<ApplicationDbContext> options) : ApplicationDbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Movie>().Ignore(movie => movie.Embedding);
+        }
+    }
+}

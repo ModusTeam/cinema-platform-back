@@ -1,4 +1,5 @@
 using System.Data;
+using Cinema.Application.Common.Notifications;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Common;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,7 @@ public interface IApplicationDbContext
     DbSet<ReservationReceipt> ReservationReceipts { get; }
     DbSet<RefundOperation> RefundOperations { get; }
     DbSet<PaidCancellation> PaidCancellations { get; }
+    DbSet<NotificationDelivery> NotificationDeliveries { get; }
     DbSet<User> Users { get; }
     DbSet<Ticket> Tickets { get; }
     DbSet<SeatLock> SeatLocks { get; }

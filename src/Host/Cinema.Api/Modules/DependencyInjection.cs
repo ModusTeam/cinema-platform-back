@@ -38,6 +38,7 @@ public static class DependencyInjection
         services.AddBookingApplication();
         services.AddOrdersApplication();
         services.AddHostedService<CheckoutRecoveryWorker>();
+        services.AddHostedService<NotificationDeliveryWorker>();
         services.AddInfrastructureServices(configuration);
         services.AddCatalogInfrastructure(configuration);
         services.AddSchedulingInfrastructure();

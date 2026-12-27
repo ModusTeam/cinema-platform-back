@@ -1,15 +1,19 @@
 using Cinema.Application.Common.Interfaces;
+using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
+using Cinema.Domain.Enums;
 using Cinema.Domain.Shared;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace Cinema.Application.Account.Queries.GetProfile;
 
 public class GetProfileQueryHandler(
     ICurrentUserService currentUser,
     ILoyaltyService loyaltyService,
-    UserManager<User> userManager)
+    UserManager<User> userManager,
+    IApplicationDbContext? context = null)
     : IRequestHandler<GetProfileQuery, Result<UserProfileDto>>
 {
     public async Task<Result<UserProfileDto>> Handle(GetProfileQuery request, CancellationToken ct)
@@ -24,6 +28,26 @@ public class GetProfileQueryHandler(
         if (user == null)
             return Result.Failure<UserProfileDto>(new Error("User.NotFound", "User profile not found."));
 
+        string goldReason = loyaltyProfile.GoldUpgradeStatusReason;
+        if (context is not null &&
+            !loyaltyProfile.GoldUpgradeAvailable &&
+            Guid.TryParse(loyaltyProfile.GoldUpgradeOrderId, out var goldOrderId))
+        {
+            var order = await context.Orders.AsNoTracking()
+                .SingleOrDefaultAsync(o => o.Id == new EntityId<Order>(goldOrderId) && o.UserId == userId.Value, ct);
+            if (order is not null)
+            {
+                goldReason = order.Status switch
+                {
+                    OrderStatus.Paid => "used",
+                    OrderStatus.PaymentProcessing => "payment_pending",
+                    OrderStatus.PaymentOutcomeUnknown => "reconciliation_required",
+                    _ when order.GoldPaymentOutcomeUnknown => "reconciliation_required",
+                    _ => "reserved"
+                };
+            }
+        }
+
         return Result.Success(new UserProfileDto(
             user.Id,
             user.Email!,
@@ -35,7 +59,9 @@ public class GetProfileQueryHandler(
             loyaltyProfile.LifetimePoints,
             loyaltyProfile.YearPoints,
             loyaltyProfile.YearVisits,
-            loyaltyProfile.GoldUpgradeAvailable
+            loyaltyProfile.GoldUpgradeAvailable,
+            goldReason,
+            loyaltyProfile.PreviousMonthPendingGoldOrderIds ?? []
         ));
     }
 }

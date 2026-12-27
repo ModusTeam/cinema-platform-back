@@ -1,14 +1,14 @@
+using System.Text.Json;
 using Cinema.Application.Common.Contracts;
-using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Common.Notifications;
+using Cinema.Application.Common.Utils;
 using MassTransit;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Cinema.Infrastructure.Messaging.Consumers;
 
 public class PointsExpiringConsumer(
-    IApplicationDbContext context,
-    IEmailService emailService,
+    INotificationDeliveryService deliveryService,
     ILogger<PointsExpiringConsumer> logger) : IConsumer<PointsExpiringMessage>
 {
     public async Task Consume(ConsumeContext<PointsExpiringMessage> contextMsg)
@@ -19,29 +19,22 @@ public class PointsExpiringConsumer(
             return;
 
         var payload = message.Data;
-        logger.LogInformation("Received expiry notification request for {Points} points for user {UserId}", payload.Points, payload.UserId);
-        var user = await context.Users
-            .AsNoTracking()
-            .FirstOrDefaultAsync(u => u.Id == payload.UserId, contextMsg.CancellationToken);
+        var notificationId = payload.NotificationId
+            ?? DeterministicGuid.Create(
+                $"points-expiring:{payload.UserId:D}:{payload.ExpiresAt.ToUniversalTime():O}:{payload.Window ?? "30d"}");
 
-        if (user == null || string.IsNullOrEmpty(user.Email))
-        {
-            logger.LogWarning("User {UserId} was not found or has no email address", payload.UserId);
-            return;
-        }
+        // D7: persist deduplicated (notificationId, channel) delivery intent before RabbitMQ ACK.
+        // Actual SMTP sending happens asynchronously in NotificationDeliveryWorker so mail outages never block checkout.
+        var deliveryId = await deliveryService.EnqueueAsync(
+            notificationId,
+            channel: "email",
+            type: message.Pattern,
+            userId: payload.UserId,
+            payloadJson: JsonSerializer.Serialize(payload),
+            ct: contextMsg.CancellationToken);
 
-        var subject = "Ваші бали лояльності скоро згорять! 🍿";
-        var body = $"""
-            Привіт, {user.FirstName}!
-            
-            Нагадуємо, що ваші {payload.Points} бонусних балів згорять {payload.ExpiresAt:dd.MM.yyyy}. 
-            Встигніть обміняти їх на безкоштовний попкорн або знижку на квиток на найближчий сеанс!
-            
-            З любов'ю,
-            Ваш кінотеатр.
-            """;
-            
-        await emailService.SendEmailAsync(user.Email, subject, body);
-        logger.LogInformation("Points expiry notification sent for user {UserId}", payload.UserId);
+        logger.LogInformation(
+            "Accepted points expiry notification {NotificationId} as delivery {DeliveryId} for user {UserId}",
+            notificationId, deliveryId, payload.UserId);
     }
 }

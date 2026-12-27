@@ -1,0 +1,57 @@
+using Cinema.Application.Common.Interfaces;
+using Cinema.Domain.Common;
+using Cinema.Domain.Entities;
+using Cinema.Domain.Enums;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Cinema.Application.AdminLoyalty.Commands;
+
+public sealed record CompensateGoldLossCommand(
+    string CompensationId,
+    Guid UserId,
+    Guid OrderId,
+    string AdminId,
+    int Points,
+    string Reason) : IRequest<AdminGoldCompensationDto>;
+
+public sealed class CompensateGoldLossCommandHandler(
+    IApplicationDbContext context,
+    IAdminLoyaltyService adminLoyaltyService)
+    : IRequestHandler<CompensateGoldLossCommand, AdminGoldCompensationDto>
+{
+    public async Task<AdminGoldCompensationDto> Handle(CompensateGoldLossCommand request, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.CompensationId) || request.CompensationId.Length > 128)
+            throw new ArgumentException("CompensationId is required (1-128 chars).");
+        if (request.Points <= 0)
+            throw new ArgumentException("Compensation points must be positive.");
+        if (string.IsNullOrWhiteSpace(request.Reason))
+            throw new ArgumentException("Compensation reason is required.");
+
+        // D8: require durable proof of GOLD loss/reconciliation on the target user's order.
+        var order = await context.Orders.AsNoTracking()
+            .SingleOrDefaultAsync(o => o.Id == new EntityId<Order>(request.OrderId) && o.UserId == request.UserId, ct);
+        if (order is null)
+            throw new KeyNotFoundException("Order not found for user.");
+
+        bool hasGoldLossEvidence = order.GoldCheckoutState != GoldCheckoutState.None
+            || order.GoldUseConfirmed
+            || order.GoldPaymentOutcomeUnknown
+            || order.GoldTicketId is not null
+            || await context.CheckoutAttempts.AsNoTracking()
+                .AnyAsync(a => a.OrderId == order.Id && a.ApplyGoldUpgrade, ct);
+
+        if (!hasGoldLossEvidence)
+            throw new InvalidOperationException("Order has no recorded GOLD upgrade evidence for manual compensation.");
+
+        return await adminLoyaltyService.CompensateGoldLossAsync(
+            request.CompensationId.Trim(),
+            request.UserId,
+            request.OrderId,
+            request.AdminId,
+            request.Points,
+            request.Reason.Trim(),
+            ct);
+    }
+}

@@ -76,6 +76,7 @@ service LoyaltyService {
   rpc ModifyUserPoints(ModifyUserPointsRequest) returns (ModifyUserPointsResponse);
   rpc GetAdminUsers(GetAdminUsersRequest) returns (GetAdminUsersResponse);
   rpc GrantVipStatus(GrantVipStatusRequest) returns (GrantVipStatusResponse);
+  rpc CompensateGoldLoss(CompensateGoldLossRequest) returns (CompensateGoldLossResponse);
 }
 
 service AchievementsService {
@@ -123,6 +124,9 @@ message GetFullProfileResponse {
   string balance_expires_at = 8;
   bool is_birthday_week = 9;
   bool gold_upgrade_available = 10;
+  string gold_upgrade_status_reason = 11;
+  string gold_upgrade_order_id = 12;
+  repeated string previous_month_pending_gold_order_ids = 13;
 }
 
 message GetTransactionsRequest {
@@ -315,6 +319,25 @@ message GrantVipStatusResponse {
   string user_id = 1;
   string new_tier = 2;
   bool success = 3;
+}
+
+message CompensateGoldLossRequest {
+  string compensation_id = 1;
+  string user_id = 2;
+  string order_id = 3;
+  string admin_id = 4;
+  int32 points = 5;
+  string reason = 6;
+}
+
+message CompensateGoldLossResponse {
+  string compensation_id = 1;
+  string user_id = 2;
+  string order_id = 3;
+  int32 points = 4;
+  int32 balance = 5;
+  string tier = 6;
+  bool success = 7;
 }
 
 message AchievementDto {
