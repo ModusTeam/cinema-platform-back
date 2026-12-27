@@ -9,7 +9,7 @@ namespace Cinema.Application.Orders.Queries.GetOrderStatus;
 
 public record GetOrderStatusQuery(Guid OrderId) : IRequest<Result<OrderStatusDto>>;
 
-public record OrderStatusDto(Guid Id, string Status, string? DebitState = null);
+public record OrderStatusDto(Guid Id, string Status, string? DebitState = null, string? PaymentState = null);
 
 public class GetOrderStatusQueryHandler(
     IApplicationDbContext context,
@@ -28,12 +28,16 @@ public class GetOrderStatusQueryHandler(
         if (order is null)
             return Result.Failure<OrderStatusDto>(new Error("Order.NotFound", "Order not found or unauthorized."));
 
-        var debitState = await context.CheckoutAttempts.AsNoTracking()
+        var attempt = await context.CheckoutAttempts.AsNoTracking()
             .Where(a => a.OrderId == new EntityId<Order>(request.OrderId))
             .OrderByDescending(a => a.CreatedAt)
-            .Select(a => a.DebitState == CheckoutDebitState.None ? null : a.DebitState.ToString())
+            .Select(a => new
+            {
+                DebitState = a.DebitState == CheckoutDebitState.None ? null : a.DebitState.ToString(),
+                PaymentState = a.PaymentState == CheckoutPaymentState.None ? null : a.PaymentState.ToString()
+            })
             .FirstOrDefaultAsync(ct);
 
-        return Result.Success(new OrderStatusDto(order.Id, order.Status, debitState));
+        return Result.Success(new OrderStatusDto(order.Id, order.Status, attempt?.DebitState, attempt?.PaymentState));
     }
 }

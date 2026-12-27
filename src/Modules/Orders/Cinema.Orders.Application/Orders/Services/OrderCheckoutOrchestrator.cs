@@ -25,7 +25,8 @@ public class OrderCheckoutOrchestrator(
     IPublishEndpoint publishEndpoint,
     ILogger<OrderCheckoutOrchestrator> logger,
     TimeProvider? timeProvider = null,
-    CheckoutPolicyOptions? policyOptions = null) : IOrderCheckoutOrchestrator
+    CheckoutPolicyOptions? policyOptions = null,
+    IPaymentProviderAdapter? paymentProvider = null) : IOrderCheckoutOrchestrator
 {
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly CheckoutPolicyOptions _policy = policyOptions ?? new CheckoutPolicyOptions();
@@ -868,7 +869,7 @@ public class OrderCheckoutOrchestrator(
             // A crash during charge must not free potentially paid seats.
             order.BeginGoldPayment();
         }
-        attempt.RecordPaymentStart(order, UtcNow());
+        attempt.BeginPaymentDispatch(order, $"payment-{attempt.Id:N}", amountToPay, currency, UtcNow());
         await context.SaveChangesAsync(ct);
         await checkoutLock.EnsureHeldAsync(ct);
         PaymentResult paymentResult;
@@ -882,13 +883,24 @@ public class OrderCheckoutOrchestrator(
             paymentResult = PaymentResult.Failure("Payment outcome requires reconciliation", UnknownPaymentOutcomeCode);
         }
 
-        if (!paymentResult.IsSuccess && paymentResult.FailureCode != UnknownPaymentOutcomeCode)
+        if (paymentResult.IsSuccess && !string.IsNullOrWhiteSpace(paymentResult.TransactionId))
         {
+            attempt.ObservePaymentSucceeded(order, paymentResult.TransactionId);
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+        else if (paymentResult.FailureCode == UnknownPaymentOutcomeCode)
+        {
+            attempt.ObservePaymentUnknown(order);
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+        else if (!paymentResult.IsSuccess)
+        {
+            attempt.ObservePaymentDeclined(order);
             if (order.GoldPaymentOutcomeUnknown)
             {
                 order.ResolveGoldPayment();
-                await context.SaveChangesAsync(ct);
             }
+            await context.SaveChangesAsync(CancellationToken.None);
             if (pointsToDeduct > 0)
             {
                 await CompensateLoyaltyPointsAsync(order, attempt, userId, orderId, pointsToDeduct, ct);
@@ -1057,6 +1069,269 @@ public class OrderCheckoutOrchestrator(
         return Result.Failure<Guid>(new Error("Loyalty.DebitOutcomeUnknown", "Loyalty points deduction outcome requires manual reconciliation."));
     }
 
+    public Task RecoverPendingPaymentsAsync(CancellationToken ct)
+        => new CheckoutExecutionStrategy(context).ExecuteAsync(() => RecoverPendingPaymentsCoreAsync(ct));
+
+    private async Task RecoverPendingPaymentsCoreAsync(CancellationToken ct)
+    {
+        if (paymentProvider is null) return;
+        List<Guid> orderIds = await context.CheckoutAttempts.AsNoTracking()
+            .Where(a => a.ClosedAt == null &&
+                        !a.IssuanceBlocked &&
+                        (a.PaymentState == CheckoutPaymentState.Dispatched ||
+                         a.PaymentState == CheckoutPaymentState.Unknown ||
+                         a.PaymentState == CheckoutPaymentState.Succeeded))
+            .OrderBy(a => a.CreatedAt)
+            .Take(100)
+            .Select(a => a.OrderId.Value)
+            .ToListAsync(ct);
+
+        foreach (Guid orderId in orderIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await using CheckoutOrderLock checkoutLock = await CheckoutOrderLock.AcquireAsync(context, orderId, ct);
+                if (!checkoutLock.IsAcquired) continue;
+                using CancellationTokenSource recoveryCancellation =
+                    CancellationTokenSource.CreateLinkedTokenSource(ct, checkoutLock.ConnectionLost);
+                await RecoverPendingPaymentForOrderAsync(orderId, recoveryCancellation.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Payment evidence recovery failed for Order {OrderId}", orderId);
+            }
+        }
+    }
+
+    private async Task RecoverPendingPaymentForOrderAsync(Guid orderId, CancellationToken ct)
+    {
+        if (paymentProvider is null) return;
+        var orderEntityId = new EntityId<Order>(orderId);
+        context.ClearChangeTracker();
+        var order = await context.Orders.SingleOrDefaultAsync(o => o.Id == orderEntityId, ct);
+        if (order is null) return;
+
+        var attempt = await context.CheckoutAttempts.SingleOrDefaultAsync(
+            a => a.OrderId == order.Id && a.ClosedAt == null, ct);
+        if (attempt is null || attempt.IssuanceBlocked) return;
+
+        if (order.Status == OrderStatus.Paid)
+        {
+            attempt.Close(order);
+            await context.SaveChangesAsync(ct);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(attempt.PaymentKey) || attempt.AmountToPay is null)
+            return;
+
+        // Fence any stale worker before querying the external payment provider.
+        attempt.TakeOver(order);
+        await context.SaveChangesAsync(ct);
+
+        var expectedCurrency = attempt.ChargeCurrency ?? ChargeCurrency;
+        PaymentProviderResult status;
+        if (attempt.PaymentState == CheckoutPaymentState.Succeeded && !string.IsNullOrWhiteSpace(attempt.ProviderPaymentId))
+        {
+            status = new PaymentProviderResult(
+                PaymentProviderStatus.Succeeded,
+                attempt.ProviderPaymentId,
+                attempt.AmountToPay.Value,
+                expectedCurrency);
+        }
+        else
+        {
+            status = await paymentProvider.GetPaymentStatusAsync(
+                new GetPaymentStatusRequest(
+                    attempt.Id,
+                    attempt.PaymentKey,
+                    attempt.ProviderPaymentId,
+                    attempt.AmountToPay.Value,
+                    expectedCurrency),
+                ct);
+        }
+
+        if (status.Status == PaymentProviderStatus.Conflict)
+        {
+            attempt.MarkPaymentReconciliationRequired(order, status.ErrorMessage ?? "Provider payment conflict.");
+            await context.SaveChangesAsync(CancellationToken.None);
+            return;
+        }
+
+        if (status.Status is PaymentProviderStatus.Pending or PaymentProviderStatus.RequiresAction or PaymentProviderStatus.Unknown)
+        {
+            // Retain seats, GOLD quota, and points until authoritative final outcome.
+            return;
+        }
+
+        if (status.Status == PaymentProviderStatus.Declined)
+        {
+            attempt.ObservePaymentDeclined(order);
+            if (order.GoldPaymentOutcomeUnknown) order.ResolveGoldPayment();
+            await context.SaveChangesAsync(CancellationToken.None);
+
+            if (attempt.DebitPoints is > 0 && attempt.DebitState == CheckoutDebitState.Applied)
+                await CompensateLoyaltyPointsAsync(order, attempt, attempt.UserId, orderId, attempt.DebitPoints.Value, ct);
+
+            await FailOrderAsync(orderId, attempt, status.ErrorMessage ?? "Payment declined", ct);
+            if (NeedsGoldRecovery(order.GoldCheckoutState))
+                await RecoverGoldOrderAsync(orderId, ct);
+            return;
+        }
+
+        if (status.Status == PaymentProviderStatus.Succeeded)
+        {
+            if (string.IsNullOrWhiteSpace(status.ProviderPaymentId) ||
+                status.Amount != attempt.AmountToPay.Value ||
+                !string.Equals(status.Currency, expectedCurrency, StringComparison.Ordinal))
+            {
+                attempt.MarkPaymentReconciliationRequired(order, "Provider success evidence does not match attempt amount, currency, or reference.");
+                await context.SaveChangesAsync(CancellationToken.None);
+                return;
+            }
+
+            attempt.ObservePaymentSucceeded(order, status.ProviderPaymentId);
+            await context.SaveChangesAsync(CancellationToken.None);
+            await ConfirmOrderAsync(orderId, attempt, status.ProviderPaymentId, expectedCurrency, attempt.UserId, attempt.DebitPoints ?? 0, ct);
+        }
+    }
+
+    public Task RecoverTechnicalRefundsAsync(CancellationToken ct)
+        => new CheckoutExecutionStrategy(context).ExecuteAsync(() => RecoverTechnicalRefundsCoreAsync(ct));
+
+    private async Task RecoverTechnicalRefundsCoreAsync(CancellationToken ct)
+    {
+        DateTime now = UtcNow();
+        List<Guid> orderIds = await context.CheckoutAttempts.AsNoTracking()
+            .Where(a => a.ClosedAt == null &&
+                        a.IssuanceBlocked &&
+                        a.PaymentState == CheckoutPaymentState.TechnicalRefundPending &&
+                        (a.NextRecoveryAtUtc == null || a.NextRecoveryAtUtc <= now))
+            .OrderBy(a => a.NextRecoveryAtUtc)
+            .Take(100)
+            .Select(a => a.OrderId.Value)
+            .ToListAsync(ct);
+
+        foreach (Guid orderId in orderIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await using CheckoutOrderLock checkoutLock = await CheckoutOrderLock.AcquireAsync(context, orderId, ct);
+                if (!checkoutLock.IsAcquired) continue;
+                using CancellationTokenSource recoveryCancellation =
+                    CancellationTokenSource.CreateLinkedTokenSource(ct, checkoutLock.ConnectionLost);
+                await RecoverTechnicalRefundForOrderAsync(orderId, recoveryCancellation.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "D6 technical refund recovery failed for Order {OrderId}", orderId);
+            }
+        }
+    }
+
+    private async Task RecoverTechnicalRefundForOrderAsync(Guid orderId, CancellationToken ct)
+    {
+        var orderEntityId = new EntityId<Order>(orderId);
+        context.ClearChangeTracker();
+        var order = await context.Orders.SingleOrDefaultAsync(o => o.Id == orderEntityId, ct);
+        if (order is null) return;
+
+        var attempt = await context.CheckoutAttempts.SingleOrDefaultAsync(
+            a => a.OrderId == order.Id && a.ClosedAt == null && a.IssuanceBlocked && a.PaymentState == CheckoutPaymentState.TechnicalRefundPending, ct);
+        if (attempt is null) return;
+
+        // D6 preconditions: order must not be finalized, no ticket issued/used, no competing refund owner.
+        var tickets = await context.Tickets.IgnoreQueryFilters()
+            .Where(t => t.OrderId == order.Id).ToListAsync(ct);
+        if (order.Status == OrderStatus.Paid ||
+            tickets.Any(t => t.TicketStatus is TicketStatus.Valid or TicketStatus.Used) ||
+            await context.PaidCancellations.AsNoTracking().AnyAsync(p => p.OrderId == order.Id, ct) ||
+            await context.RefundOperations.AsNoTracking().AnyAsync(r => r.OrderId == order.Id, ct))
+        {
+            attempt.MarkPaymentReconciliationRequired(order, "D6 technical refund blocked: order or ticket state conflicts with non-issuance precondition.");
+            await context.SaveChangesAsync(CancellationToken.None);
+            return;
+        }
+
+        attempt.TakeOver(order);
+        await context.SaveChangesAsync(ct);
+
+        decimal cashAmount = attempt.AmountToPay ?? 0m;
+        string currency = attempt.ChargeCurrency ?? ChargeCurrency;
+
+        if (cashAmount == 0m)
+        {
+            // D6: Zero monetary part skips provider call cleanly.
+            attempt.ConfirmTechnicalRefunded(order, null);
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+        else
+        {
+            if (paymentProvider is null || string.IsNullOrWhiteSpace(attempt.ProviderPaymentId) || string.IsNullOrWhiteSpace(attempt.TechnicalRefundKey))
+            {
+                attempt.MarkPaymentReconciliationRequired(order, "D6 technical refund missing provider adapter or confirmed payment evidence.");
+                await context.SaveChangesAsync(CancellationToken.None);
+                return;
+            }
+
+            // First check lookup in case a previous refund ACK was lost (D6/T028).
+            RefundProviderResult refundStatus;
+            try
+            {
+                var lookup = await paymentProvider.GetRefundStatusAsync(
+                    new GetRefundStatusRequest(attempt.Id, attempt.TechnicalRefundKey, attempt.ProviderRefundId, attempt.ProviderPaymentId, cashAmount, currency), ct);
+                if (lookup.Status is PaymentProviderStatus.Succeeded or PaymentProviderStatus.Pending or PaymentProviderStatus.Conflict)
+                {
+                    refundStatus = lookup;
+                }
+                else
+                {
+                    refundStatus = await paymentProvider.CreateRefundAsync(
+                        new CreateRefundProviderRequest(attempt.Id, attempt.TechnicalRefundKey, attempt.ProviderPaymentId, cashAmount, currency, "D6 late payment outside grace window"), ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "D6 technical refund outcome unknown for Order {OrderId}; retaining GOLD and points reserves", orderId);
+                return;
+            }
+
+            if (refundStatus.Status == PaymentProviderStatus.Conflict)
+            {
+                attempt.MarkPaymentReconciliationRequired(order, refundStatus.ErrorMessage ?? "D6 technical refund provider conflict.");
+                await context.SaveChangesAsync(CancellationToken.None);
+                return;
+            }
+
+            if (refundStatus.Status != PaymentProviderStatus.Succeeded)
+            {
+                // Pending/Unknown/Declined: keep GOLD & points reserves intact until money refund is proven.
+                return;
+            }
+
+            attempt.ConfirmTechnicalRefunded(order, refundStatus.ProviderRefundId);
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Only AFTER confirmed monetary refund (or proven 0 cash): restore spent points and GOLD!
+        if (attempt.DebitPoints is > 0 && attempt.DebitState == CheckoutDebitState.Applied)
+        {
+            await CompensateLoyaltyPointsAsync(order, attempt, attempt.UserId, orderId, attempt.DebitPoints.Value, ct);
+        }
+
+        if (order.GoldPaymentOutcomeUnknown)
+        {
+            order.ResolveGoldPayment();
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+
+        await FailOrderAsync(orderId, attempt, "Order.LatePaymentOutsideGrace", ct);
+        if (NeedsGoldRecovery(order.GoldCheckoutState))
+            await RecoverGoldOrderAsync(orderId, ct);
+    }
+
     public Task RecoverPendingCompensationsAsync(CancellationToken ct)
         => new CheckoutExecutionStrategy(context).ExecuteAsync(() => RecoverPendingCompensationsCoreAsync(ct));
 
@@ -1218,6 +1493,8 @@ public class OrderCheckoutOrchestrator(
             !CheckoutGracePolicy.CanIssueTickets(session, attempt.GraceMinutes, attempt.PaymentStartedAtUtc ?? attempt.CreatedAt, issuanceTimeUtc))
         {
             attempt.MarkIssuanceBlocked(order, "Order.LatePaymentOutsideGrace");
+            attempt.ObservePaymentSucceeded(order, transactionId);
+            attempt.BeginTechnicalRefund(order, DeterministicGuid.Create($"tech-refund-{orderId}").ToString());
             if (order.GoldCheckoutState == GoldCheckoutState.Consumed)
                 order.BeginGoldPayment();
             if (order.Status == OrderStatus.PaymentProcessing)

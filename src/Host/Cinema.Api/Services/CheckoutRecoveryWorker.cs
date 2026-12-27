@@ -15,6 +15,8 @@ public sealed class CheckoutRecoveryWorker(
             {
                 await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
                 var orchestrator = scope.ServiceProvider.GetRequiredService<IOrderCheckoutOrchestrator>();
+                await orchestrator.RecoverPendingPaymentsAsync(stoppingToken);
+                await orchestrator.RecoverTechnicalRefundsAsync(stoppingToken);
                 await orchestrator.RecoverGoldCheckoutsAsync(stoppingToken);
                 await orchestrator.RecoverPendingCompensationsAsync(stoppingToken);
             }

@@ -19,6 +19,9 @@ public class TicketConfiguration : IEntityTypeConfiguration<Ticket>
             .IsRequired()
             .HasPrecision(18, 2);
 
+        builder.Property(x => x.SeatClassSnapshot)
+            .HasMaxLength(32);
+
         builder.Property(x => x.TicketStatus)
             .HasConversion<int>();
 

@@ -244,15 +244,34 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("owner_version");
 
+                    b.Property<string>("PaymentKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("payment_key");
+
                     b.Property<DateTime?>("PaymentStartedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("payment_started_at_utc");
+
+                    b.Property<int>("PaymentState")
+                        .HasColumnType("integer")
+                        .HasColumnName("payment_state");
 
                     b.Property<string>("PolicyVersion")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("policy_version");
+
+                    b.Property<string>("ProviderPaymentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("provider_payment_id");
+
+                    b.Property<string>("ProviderRefundId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("provider_refund_id");
 
                     b.Property<Guid?>("QuoteId")
                         .HasColumnType("uuid")
@@ -271,6 +290,11 @@ namespace Cinema.Infrastructure.Migrations
                     b.Property<Guid>("SessionId")
                         .HasColumnType("uuid")
                         .HasColumnName("session_id");
+
+                    b.Property<string>("TechnicalRefundKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("technical_refund_key");
 
                     b.Property<bool>("UseLoyaltyPoints")
                         .HasColumnType("boolean")
@@ -1296,6 +1320,11 @@ namespace Cinema.Infrastructure.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("price_snapshot");
+
+                    b.Property<string>("SeatClassSnapshot")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("seat_class_snapshot");
 
                     b.Property<Guid>("SeatId")
                         .HasColumnType("uuid")

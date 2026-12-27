@@ -17,13 +17,15 @@ public class Ticket
 
     public EntityId<Seat> SeatId { get; private set; }
     public Seat? Seat { get; private set; }
+    public string? SeatClassSnapshot { get; private set; }
     
     private Ticket(EntityId<Ticket> id,
         decimal priceSnapshot,
         TicketStatus ticketStatus,
         EntityId<Order> orderId,
         EntityId<Session> sessionId,
-        EntityId<Seat> seatId)
+        EntityId<Seat> seatId,
+        string? seatClassSnapshot = null)
     {
         Id = id;
         PriceSnapshot = priceSnapshot;
@@ -31,6 +33,7 @@ public class Ticket
         OrderId = orderId;
         SessionId = sessionId;
         SeatId = seatId;
+        SeatClassSnapshot = seatClassSnapshot;
     }
 
     public static Ticket New(
@@ -39,14 +42,16 @@ public class Ticket
         TicketStatus ticketStatus,
         EntityId<Order> orderId,
         EntityId<Session> sessionId,
-        EntityId<Seat> seatId) => new(id, priceSnapshot, ticketStatus, orderId, sessionId, seatId);
+        EntityId<Seat> seatId,
+        string? seatClassSnapshot = null) => new(id, priceSnapshot, ticketStatus, orderId, sessionId, seatId, seatClassSnapshot);
 
     public static Ticket Reserve(
         EntityId<Ticket> id,
         decimal priceSnapshot,
         EntityId<Order> orderId,
         EntityId<Session> sessionId,
-        EntityId<Seat> seatId) => new(id, priceSnapshot, TicketStatus.Reserved, orderId, sessionId, seatId);
+        EntityId<Seat> seatId,
+        string? seatClassSnapshot = null) => new(id, priceSnapshot, TicketStatus.Reserved, orderId, sessionId, seatId, seatClassSnapshot);
 
     public void ConfirmPurchase(Order order)
     {

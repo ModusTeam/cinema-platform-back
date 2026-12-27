@@ -4,6 +4,18 @@ using Cinema.Orders.Domain.Policies;
 
 namespace Cinema.Domain.Entities;
 
+public enum CheckoutPaymentState
+{
+    None = 0,
+    Dispatched = 1,
+    Succeeded = 2,
+    Declined = 3,
+    Unknown = 4,
+    TechnicalRefundPending = 5,
+    TechnicalRefunded = 6,
+    ReconciliationRequired = 7
+}
+
 public enum CheckoutDebitState
 {
     None = 0,
@@ -46,6 +58,11 @@ public sealed class CheckoutAttempt
     public string PolicyVersion { get; private set; } = CheckoutGracePolicy.DefaultPolicyVersion;
     public DateTime? PaymentStartedAtUtc { get; private set; }
     public bool IssuanceBlocked { get; private set; }
+    public string? PaymentKey { get; private set; }
+    public string? ProviderPaymentId { get; private set; }
+    public CheckoutPaymentState PaymentState { get; private set; }
+    public string? TechnicalRefundKey { get; private set; }
+    public string? ProviderRefundId { get; private set; }
     public long OwnerVersion { get; private set; }
     public DateTime CreatedAt { get; private set; }
     public DateTime? ClosedAt { get; private set; }
@@ -86,6 +103,61 @@ public sealed class CheckoutAttempt
     {
         VerifyOwner(order);
         PaymentStartedAtUtc ??= startedAtUtc;
+    }
+
+    public void BeginPaymentDispatch(Order order, string paymentKey, decimal amountToPay, string currency, DateTime startedAtUtc)
+    {
+        VerifyOwner(order);
+        PaymentKey ??= paymentKey;
+        AmountToPay ??= amountToPay;
+        ChargeCurrency ??= currency;
+        PaymentStartedAtUtc ??= startedAtUtc;
+        if (PaymentState == CheckoutPaymentState.None)
+            PaymentState = CheckoutPaymentState.Dispatched;
+    }
+
+    public void ObservePaymentSucceeded(Order order, string providerPaymentId)
+    {
+        VerifyOwner(order);
+        ProviderPaymentId = providerPaymentId;
+        PaymentState = CheckoutPaymentState.Succeeded;
+    }
+
+    public void ObservePaymentDeclined(Order order)
+    {
+        VerifyOwner(order);
+        PaymentState = CheckoutPaymentState.Declined;
+    }
+
+    public void ObservePaymentUnknown(Order order)
+    {
+        VerifyOwner(order);
+        PaymentState = CheckoutPaymentState.Unknown;
+    }
+
+    public void BeginTechnicalRefund(Order order, string refundKey)
+    {
+        VerifyOwner(order);
+        TechnicalRefundKey ??= refundKey;
+        PaymentState = CheckoutPaymentState.TechnicalRefundPending;
+        NextRecoveryAtUtc = DateTime.UtcNow;
+    }
+
+    public void ConfirmTechnicalRefunded(Order order, string? providerRefundId)
+    {
+        VerifyOwner(order);
+        ProviderRefundId = providerRefundId;
+        PaymentState = CheckoutPaymentState.TechnicalRefunded;
+        NextRecoveryAtUtc = null;
+        LastCompensationError = null;
+    }
+
+    public void MarkPaymentReconciliationRequired(Order order, string error)
+    {
+        VerifyOwner(order);
+        PaymentState = CheckoutPaymentState.ReconciliationRequired;
+        NextRecoveryAtUtc = null;
+        LastCompensationError = error.Length > 500 ? error[..500] : error;
     }
 
     public void MarkIssuanceBlocked(Order order, string failureCode)

@@ -69,10 +69,16 @@ public class OrderReservationService(
                     prices.Add(seat.Id, priceCalculator.CalculatePrice(pricing, seat.SeatTypeId, session.StartTime));
                 }
                 
+                var seatTypeIds = seats.Select(s => s.SeatTypeId).Distinct().ToList();
+                var seatTypeNames = await context.SeatTypes.AsNoTracking()
+                    .Where(st => seatTypeIds.Contains(st.Id))
+                    .ToDictionaryAsync(st => st.Id, st => st.Name, ct);
+
                 Order order = Order.CreateWithoutTickets(userId, session, seats, prices);
                 List<Ticket> tickets = seats.Select(seat => Ticket.Reserve(
                     EntityId<Ticket>.New(), prices[seat.Id],
-                    order.Id, session.Id, seat.Id)).ToList();
+                    order.Id, session.Id, seat.Id,
+                    seatTypeNames.GetValueOrDefault(seat.SeatTypeId))).ToList();
                 context.Orders.Add(order);
                 context.Tickets.AddRange(tickets);
                 await context.SaveChangesAsync(ct);

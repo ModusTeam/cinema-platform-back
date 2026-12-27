@@ -6,7 +6,11 @@ public interface IOrderCheckoutOrchestrator
 {
     Task RecoverGoldCheckoutsAsync(CancellationToken ct);
 
+    Task RecoverPendingPaymentsAsync(CancellationToken ct);
+
     Task RecoverPendingCompensationsAsync(CancellationToken ct);
+
+    Task RecoverTechnicalRefundsAsync(CancellationToken ct);
 
     Task<Result<Guid>> CancelUncertainDebitAsync(Guid userId, Guid orderId, CancellationToken ct);
 

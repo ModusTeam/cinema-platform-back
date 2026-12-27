@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
+using Cinema.Application.Common.Contracts;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Common.Models.Payments;
 using Cinema.Application.Common.Utils;
@@ -9,6 +10,7 @@ using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
 using Cinema.Domain.Shared;
 using Cinema.Infrastructure.Persistence;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -191,7 +193,7 @@ public sealed class PaidOrderCancellation(
         }, ct);
 
     private Task<Result> Finalize(Guid id, Guid token, CancellationToken ct)
-        => Phase(async (db, dispatcher) =>
+        => PhaseWithOutbox(async (db, dispatcher, sendEndpointProvider) =>
         {
             PaidCancellation source = await db.PaidCancellations.AsNoTracking().SingleAsync(x => x.Id == id, ct);
             await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
@@ -217,7 +219,28 @@ public sealed class PaidOrderCancellation(
                     return Fail("Order.CancellationReconciliationRequired", "Claimed source changed; reconciliation required.");
                 order.MarkAsCancelled();
                 foreach (Ticket ticket in tickets) ticket.MarkAsRefunded();
-                op.FinalizeCancellation(token, await Now(db, ct));
+                DateTime finalizedAt = await Now(db, ct);
+                op.FinalizeCancellation(token, finalizedAt);
+                if (sendEndpointProvider is not null)
+                {
+                    var endpoint = await sendEndpointProvider.GetSendEndpoint(
+                        new Uri("queue:loyalty_ticket_purchased"));
+                    await endpoint.Send(
+                        new NestJsRefundConfirmedEvent(
+                            "RefundConfirmed",
+                            new RefundConfirmedV1(
+                                SchemaVersion: 1,
+                                EventId: op.Id,
+                                RefundOperationId: op.Id,
+                                OrderId: op.OrderId.Value,
+                                PurchaseId: op.OrderId.Value,
+                                UserId: op.UserId,
+                                SessionId: op.SessionId,
+                                PaidAmount: op.PaidAmount,
+                                Currency: op.PaidAmount > 0m ? op.PaidCurrency : null,
+                                ConfirmedAtUtc: finalizedAt)),
+                        ct);
+                }
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             }
             if (dispatcher is not null) await dispatcher.DispatchAfterCommitAsync(ct);
@@ -259,12 +282,16 @@ public sealed class PaidOrderCancellation(
         return Fail(code, "Cancellation compensation requires recovery or reconciliation.");
     }
     private async Task<T> Phase<T>(Func<ApplicationDbContext, IPostCommitDomainEventDispatcher?, Task<T>> action, CancellationToken ct)
+        => await PhaseWithOutbox((db, dispatcher, _) => action(db, dispatcher), ct);
+
+    private async Task<T> PhaseWithOutbox<T>(Func<ApplicationDbContext, IPostCommitDomainEventDispatcher?, ISendEndpointProvider?, Task<T>> action, CancellationToken ct)
     {
         if (ExecutionStrategy.Current is { RetriesOnFailure: true }) throw new InvalidOperationException("Paid cancellation cannot run in a retried callback.");
         await using AsyncServiceScope scope = scopes.CreateAsyncScope();
         ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         IPostCommitDomainEventDispatcher? dispatcher = scope.ServiceProvider.GetService<IPostCommitDomainEventDispatcher>();
-        return await new PhaseStrategy(db).ExecuteAsync(() => action(db, dispatcher));
+        ISendEndpointProvider? sendEndpointProvider = scope.ServiceProvider.GetService<ISendEndpointProvider>();
+        return await new PhaseStrategy(db).ExecuteAsync(() => action(db, dispatcher, sendEndpointProvider));
     }
     private static async Task LockSource(ApplicationDbContext db, Guid session, Guid order, CancellationToken ct)
     {
