@@ -147,6 +147,89 @@ public class DebitReconciliationTests
         await fixture.Payment.DidNotReceiveWithAnyArgs().ProcessPaymentAsync(default, default!, default!, ct);
     }
 
+    [Fact]
+    public async Task RefundInterrupted_Recovers_Durable_Compensation_With_Same_Key_And_Closes_Once_Confirmed()
+    {
+        await using var fixture = await DebitFixture.CreateAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var deductKey = DeterministicGuid.Create($"deduct-{fixture.Order.Id.Value}").ToString();
+        var refundKey = DeterministicGuid.Create($"refund-{fixture.Order.Id.Value}").ToString();
+
+        fixture.Loyalty.CalculateDiscountAsync(fixture.UserId, 200m, Arg.Any<CancellationToken>())
+            .Returns((true, 75, 125m));
+        fixture.Loyalty.DeductPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, deductKey, Arg.Any<CancellationToken>())
+            .Returns((true, 125, ""));
+        fixture.Payment.ProcessPaymentAsync(125m, "UAH", "token", Arg.Any<CancellationToken>())
+            .Returns(PaymentResult.Failure("declined"));
+
+        bool refundIntentPersistedBeforeRpc = false;
+        fixture.Loyalty.RefundPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                var attempt = await fixture.Context.CheckoutAttempts.AsNoTracking().SingleAsync(ct);
+                refundIntentPersistedBeforeRpc = attempt.DebitState == CheckoutDebitState.RefundPending
+                    && attempt.RefundKey == refundKey
+                    && attempt.DebitPoints == 75;
+                throw new TimeoutException("refund response lost after loyalty commit");
+            });
+
+        var declined = await fixture.CheckoutAsync(usePoints: true);
+        declined.Error.Code.Should().Be("Payment.Failed");
+        refundIntentPersistedBeforeRpc.Should().BeTrue();
+
+        fixture.Context.ChangeTracker.Clear();
+        var pendingAttempt = await fixture.Context.CheckoutAttempts.SingleAsync(ct);
+        pendingAttempt.DebitState.Should().Be(CheckoutDebitState.RefundPending);
+        pendingAttempt.ClosedAt.Should().BeNull();
+        pendingAttempt.CompensationAttempts.Should().Be(1);
+        pendingAttempt.NextRecoveryAtUtc.Should().NotBeNull();
+
+        // Advance recovery schedule as if backoff elapsed and Loyalty replays original refund success.
+        fixture.Context.Entry(pendingAttempt).Property(a => a.NextRecoveryAtUtc).CurrentValue = DateTime.UtcNow.AddMinutes(-1);
+        await fixture.Context.SaveChangesAsync(ct);
+        fixture.Loyalty.RefundPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>())
+            .Returns((true, ""));
+
+        await fixture.RecoverPendingCompensationsAsync();
+
+        fixture.Context.ChangeTracker.Clear();
+        var recovered = await fixture.Context.CheckoutAttempts.SingleAsync(ct);
+        recovered.DebitState.Should().Be(CheckoutDebitState.Refunded);
+        recovered.ClosedAt.Should().NotBeNull();
+        recovered.LastCompensationError.Should().BeNull();
+        await fixture.Loyalty.Received(2).RefundPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RefundInterrupted_Escalates_Permanent_Conflict_To_ReconciliationRequired()
+    {
+        await using var fixture = await DebitFixture.CreateAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var deductKey = DeterministicGuid.Create($"deduct-{fixture.Order.Id.Value}").ToString();
+        var refundKey = DeterministicGuid.Create($"refund-{fixture.Order.Id.Value}").ToString();
+
+        fixture.Loyalty.CalculateDiscountAsync(fixture.UserId, 200m, Arg.Any<CancellationToken>())
+            .Returns((true, 75, 125m));
+        fixture.Loyalty.DeductPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, deductKey, Arg.Any<CancellationToken>())
+            .Returns((true, 125, ""));
+        fixture.Payment.ProcessPaymentAsync(125m, "UAH", "token", Arg.Any<CancellationToken>())
+            .Returns(PaymentResult.Failure("declined"));
+        fixture.Loyalty.RefundPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>())
+            .Returns((false, "Idempotency key is already used for a different request"));
+
+        await fixture.CheckoutAsync(usePoints: true);
+
+        fixture.Context.ChangeTracker.Clear();
+        var attempt = await fixture.Context.CheckoutAttempts.SingleAsync(ct);
+        attempt.DebitState.Should().Be(CheckoutDebitState.ReconciliationRequired);
+        attempt.ClosedAt.Should().BeNull();
+        attempt.LastCompensationError.Should().Contain("Idempotency");
+
+        // Recovery worker does not keep retrying a permanent conflict.
+        await fixture.RecoverPendingCompensationsAsync();
+        await fixture.Loyalty.Received(1).RefundPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>());
+    }
+
     private sealed class DebitFixture : IAsyncDisposable
     {
         public ApplicationDbContext Context { get; }
@@ -207,6 +290,14 @@ public class DebitReconciliationTests
                 Context, Loyalty, Payment, Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             return orchestrator.CancelUncertainDebitAsync(UserId, Order.Id.Value, TestContext.Current.CancellationToken);
+        }
+
+        public Task RecoverPendingCompensationsAsync()
+        {
+            var orchestrator = new OrderCheckoutOrchestrator(
+                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                NullLogger<OrderCheckoutOrchestrator>.Instance);
+            return orchestrator.RecoverPendingCompensationsAsync(TestContext.Current.CancellationToken);
         }
 
         public ValueTask DisposeAsync() => Context.DisposeAsync();

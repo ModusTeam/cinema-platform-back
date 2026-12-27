@@ -44,6 +44,8 @@ public abstract class ApiController : ControllerBase
             "MovieImage.Timeout" => StatusCodes.Status504GatewayTimeout,
             "Order.IdempotencyConflict" => StatusCodes.Status409Conflict,
             "Order.QuoteChanged" => StatusCodes.Status409Conflict,
+            "Order.GoldUpgradeFailed" => StatusCodes.Status409Conflict,
+            "Order.GoldUpgradeDisallowed" => StatusCodes.Status409Conflict,
             "Seat.Locked" => StatusCodes.Status409Conflict,
             "Session.Busy" => StatusCodes.Status409Conflict,
             "Hall.LayoutLocked" => StatusCodes.Status409Conflict,
@@ -69,7 +71,7 @@ public abstract class ApiController : ControllerBase
         problemDetails.Extensions.Add("traceId", HttpContext.TraceIdentifier);
         if (error.Metadata is not null)
         {
-            var key = error.Code == "Order.QuoteChanged" ? "quote" : "metadata";
+            var key = error.Code is "Order.QuoteChanged" or "Order.GoldUpgradeFailed" ? "quote" : "metadata";
             problemDetails.Extensions.Add(key, error.Metadata);
         }
 
@@ -87,6 +89,8 @@ public abstract class ApiController : ControllerBase
             var code when code.Contains("Validation") => "Validation Error",
             "Order.IdempotencyConflict" => "Conflict",
             "Order.QuoteChanged" => "Conflict",
+            "Order.GoldUpgradeFailed" => "Conflict",
+            "Order.GoldUpgradeDisallowed" => "Conflict",
             "Seat.Locked" => "Conflict",
             "Session.Busy" => "Conflict",
             "Hall.LayoutLocked" => "Conflict",

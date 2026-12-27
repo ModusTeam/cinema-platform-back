@@ -23,6 +23,9 @@ public sealed class CheckoutAttemptConfiguration : IEntityTypeConfiguration<Chec
         builder.Property(x => x.RefundKey).HasMaxLength(128);
         builder.Property(x => x.AmountToPay).HasPrecision(18, 2);
         builder.Property(x => x.ChargeCurrency).HasMaxLength(8);
+        builder.Property(x => x.LastCompensationError).HasMaxLength(500);
+        builder.Property(x => x.PolicyVersion).HasMaxLength(32).IsRequired();
+        builder.HasIndex(x => new { x.DebitState, x.NextRecoveryAtUtc }).HasFilter("closed_at IS NULL");
         builder.HasIndex(x => x.OrderId).IsUnique().HasFilter("closed_at IS NULL");
         builder.HasIndex(x => new { x.UserId, x.IdempotencyKey }).IsUnique()
             .HasFilter("idempotency_key IS NOT NULL");

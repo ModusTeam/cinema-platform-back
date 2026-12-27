@@ -35,7 +35,7 @@ public static class ConfigureInfrastructureServices
             .AddMessaging(configuration)
             .AddBackgroundJobs(configuration)
             .AddExternalServices(configuration)
-            .AddDomainServices();
+            .AddDomainServices(configuration);
 
         return services;
     }
@@ -242,8 +242,26 @@ public static class ConfigureInfrastructureServices
         return services;
     }
 
-    private static IServiceCollection AddDomainServices(this IServiceCollection services)
+    private static IServiceCollection AddDomainServices(this IServiceCollection services, IConfiguration configuration)
     {
+        services.Configure<PaymentProviderOptions>(configuration.GetSection(PaymentProviderOptions.SectionName));
+        var paymentOptions = configuration.GetSection(PaymentProviderOptions.SectionName).Get<PaymentProviderOptions>()
+                             ?? new PaymentProviderOptions();
+        var envName = configuration["ASPNETCORE_ENVIRONMENT"]
+                      ?? configuration["DOTNET_ENVIRONMENT"]
+                      ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                      ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
+        PaymentProviderGuard.EnsureAllowed(paymentOptions, envName);
+
+        var checkoutPolicy = configuration.GetSection(CheckoutPolicyOptions.SectionName).Get<CheckoutPolicyOptions>()
+                             ?? new CheckoutPolicyOptions();
+        checkoutPolicy.ValidatedGraceMinutes();
+        services.AddSingleton(checkoutPolicy);
+        services.AddSingleton(TimeProvider.System);
+
+        services.AddSingleton<MockPaymentProvider>();
+        services.AddSingleton<IPaymentProviderAdapter>(sp => sp.GetRequiredService<MockPaymentProvider>());
+        services.AddSingleton<IRefundProvider>(sp => sp.GetRequiredService<MockPaymentProvider>());
         services.AddTransient<IPaymentService, MockPaymentService>();
         services.AddSingleton<ISeatTypeProvider, SeatTypeProvider>();
         services.AddTransient<IPriceCalculator, PriceCalculator>();

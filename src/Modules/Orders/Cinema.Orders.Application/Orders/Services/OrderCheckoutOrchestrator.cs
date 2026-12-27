@@ -1,5 +1,6 @@
 using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Common.Models.Payments;
+using Cinema.Application.Common.Settings;
 using Cinema.Application.Common.Utils;
 using Cinema.Application.Orders.IntegrationEvents;
 using Cinema.Application.Orders.Queries.CalculateCheckoutPreview;
@@ -8,6 +9,7 @@ using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
 using Cinema.Domain.Exceptions;
 using Cinema.Domain.Shared;
+using Cinema.Orders.Domain.Policies;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -21,8 +23,14 @@ public class OrderCheckoutOrchestrator(
     ISeatLockingService seatLockingService,
     IGoldUpgradePricingService goldUpgradePricingService,
     IPublishEndpoint publishEndpoint,
-    ILogger<OrderCheckoutOrchestrator> logger) : IOrderCheckoutOrchestrator
+    ILogger<OrderCheckoutOrchestrator> logger,
+    TimeProvider? timeProvider = null,
+    CheckoutPolicyOptions? policyOptions = null) : IOrderCheckoutOrchestrator
 {
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly CheckoutPolicyOptions _policy = policyOptions ?? new CheckoutPolicyOptions();
+    private DateTime UtcNow() => _clock.GetUtcNow().UtcDateTime;
+
     private const string UnknownPaymentOutcomeCode = "payment_outcome_unknown";
     private const string UnknownDebitOutcomeCode = "debit_outcome_unknown";
     private const string ChargeCurrency = "UAH";
@@ -132,13 +140,22 @@ public class OrderCheckoutOrchestrator(
             return await ResumeUnknownDebitAsync(userId, orderId, paymentToken, checkoutLock, ct);
         }
 
+        if (existing.Status == OrderStatus.PaymentOutcomeUnknown || existing.GoldPaymentOutcomeUnknown)
+        {
+            return Result.Failure<Guid>(new Error(
+                "Order.PaymentReconciliationRequired",
+                "Payment outcome is unknown; GOLD quota and reservation are retained until reconciliation."));
+        }
+
         if (NeedsGoldRecovery(existing.GoldCheckoutState))
         {
             await RecoverGoldOrderAsync(orderId, ct);
             return Result.Failure<Guid>(new Error("Order.GoldRecoveryRequired", "Previous GOLD checkout failed; compensation is being reconciled."));
         }
-        if (existing.GoldCheckoutState is GoldCheckoutState.Compensated or GoldCheckoutState.Rejected)
+        if (existing.GoldCheckoutState == GoldCheckoutState.Compensated)
             return Result.Failure<Guid>(new Error("Order.InvalidState", "Cannot reuse an unsuccessful GOLD checkout."));
+        if (existing.GoldCheckoutState == GoldCheckoutState.Rejected && applyGoldUpgrade)
+            return Result.Failure<Guid>(new Error("Order.GoldUpgradeDisallowed", "GOLD upgrade was rejected for this order; confirm checkout without GOLD."));
 
         try
         {
@@ -189,9 +206,9 @@ public class OrderCheckoutOrchestrator(
             return Result.Failure<Guid>(new Error("Order.InvalidState", "Only pending orders can be checked out."));
         }
 
-        var (attempt, tickets) = await ClaimPaymentAsync(order, applyGoldUpgrade, useLoyaltyPoints, idempotencyKey, quoteId, ct);
+        var (attempt, tickets, claimError) = await ClaimPaymentAsync(order, applyGoldUpgrade, useLoyaltyPoints, idempotencyKey, quoteId, ct);
         if (attempt is null)
-            return Result.Failure<Guid>(new Error("Order.InvalidState", "Order is already being processed."));
+            return Result.Failure<Guid>(claimError ?? new Error("Order.InvalidState", "Order is already being processed."));
 
         Guid trustedSessionId = order.SessionId.Value;
         List<Guid> trustedSeatIds = tickets.Select(t => t.SeatId.Value).ToList();
@@ -272,10 +289,22 @@ public class OrderCheckoutOrchestrator(
             if (!goldUpgradeResult.Success)
             {
                 order.RejectGoldUse();
-                await context.SaveChangesAsync(ct);
-                await seatLockingService.UnlockSeatsAsync(trustedSessionId, trustedSeatIds, userId, ct);
-                await ResetUnchargedClaimAsync(order, attempt, ct);
-                return Result.Failure<Guid>(new Error("Order.GoldUpgradeFailed", $"Gold upgrade failed: {goldUpgradeResult.Error}"));
+                await ResetUnchargedClaimAsync(order, attempt, ct, "Order.GoldUpgradeFailed");
+                CheckoutPreviewDto? updatedNoGoldQuote = null;
+                var now = DateTime.UtcNow;
+                if (now < sessionWithPricing.StartTime && now < order.BookingDate.AddMinutes(15))
+                {
+                    updatedNoGoldQuote = await TryBuildFreshQuoteForOrderAsync(
+                        order, applyGoldUpgrade: false, useLoyaltyPoints, ct);
+                }
+                else
+                {
+                    await seatLockingService.UnlockSeatsAsync(trustedSessionId, trustedSeatIds, userId, ct);
+                }
+                return Result.Failure<Guid>(new Error(
+                    "Order.GoldUpgradeFailed",
+                    $"Gold upgrade failed: {goldUpgradeResult.Error}",
+                    updatedNoGoldQuote));
             }
             order.ConfirmGoldUse();
             order.ApplyGoldDiscount(priceDifference);
@@ -358,6 +387,8 @@ public class OrderCheckoutOrchestrator(
             .Where(o => (o.GoldCheckoutState == GoldCheckoutState.UsePending ||
                          o.GoldCheckoutState == GoldCheckoutState.Consumed ||
                          o.GoldCheckoutState == GoldCheckoutState.CompensationPending) &&
+                        o.Status != OrderStatus.PaymentOutcomeUnknown &&
+                        !o.GoldPaymentOutcomeUnknown &&
                         (o.GoldRecoveryAfter == null || o.GoldRecoveryAfter <= now))
             .OrderBy(o => o.GoldRecoveryAfter).Take(100).Select(o => o.Id.Value).ToListAsync(ct);
         foreach (Guid orderId in orderIds)
@@ -385,7 +416,11 @@ public class OrderCheckoutOrchestrator(
         // before a failed SaveChanges. Never persist those mutations during cleanup.
         Order? order = await context.Orders.AsNoTracking()
             .SingleOrDefaultAsync(o => o.Id == new EntityId<Order>(orderId), ct);
-        if (order is null || !NeedsGoldRecovery(order.GoldCheckoutState) || order.Status == OrderStatus.Paid)
+        // D8: Never release GOLD reservation when payment succeeded or outcome is unknown.
+        if (order is null ||
+            !NeedsGoldRecovery(order.GoldCheckoutState) ||
+            order.Status is OrderStatus.Paid or OrderStatus.PaymentOutcomeUnknown ||
+            order.GoldPaymentOutcomeUnknown)
             return;
 
         context.ClearChangeTracker();
@@ -426,7 +461,11 @@ public class OrderCheckoutOrchestrator(
         Ticket upgraded = tickets.Single(t => t.Id == new EntityId<Ticket>(ticketId));
         upgraded.RestoreGoldUpgrade(order.GoldOriginalTicketPrice);
         order.CompleteGoldCompensation();
-        if (order.Status == OrderStatus.Failed) attempt?.Close(order);
+        if (order.Status == OrderStatus.Failed && attempt is not null &&
+            attempt.DebitState is not (CheckoutDebitState.RefundPending or CheckoutDebitState.ReconciliationRequired))
+        {
+            attempt.Close(order, "Payment.Failed");
+        }
         if (order.Status == OrderStatus.Failed)
         {
             foreach (Ticket ticket in tickets.Where(t => t.TicketStatus == TicketStatus.Reserved))
@@ -436,16 +475,22 @@ public class OrderCheckoutOrchestrator(
         await context.SaveChangesAsync(ct);
     }
 
-    private async Task<(CheckoutAttempt? Attempt, List<Ticket> Tickets)> ClaimPaymentAsync(
+    private async Task<(CheckoutAttempt? Attempt, List<Ticket> Tickets, Error? Error)> ClaimPaymentAsync(
         Order order, bool gold, bool points, string? idempotencyKey, Guid? quoteId, CancellationToken ct)
     {
-        // Lock only the pending row. Cancellation and expiration also claim it
-        // conditionally, without making Status a global EF concurrency token.
+        var graceMinutes = _policy.ValidatedGraceMinutes();
+        var policyVersion = string.IsNullOrWhiteSpace(_policy.PolicyVersion)
+            ? CheckoutGracePolicy.DefaultPolicyVersion
+            : _policy.PolicyVersion;
+
+        // Lock Session SHARE -> Order FOR UPDATE -> Tickets FOR UPDATE (unified D6 lock order).
         await using var transaction = context.Database.IsRelational()
             ? await context.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
             : null;
         if (transaction is not null)
         {
+            await context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT id FROM sessions WHERE id = {order.SessionId.Value} FOR SHARE", ct);
             var locked = await context.Database.SqlQuery<int>($"""
                 SELECT 1 AS "Value" FROM orders
                 WHERE id = {order.Id.Value} AND status = {(int)OrderStatus.Pending}
@@ -453,7 +498,15 @@ public class OrderCheckoutOrchestrator(
                   AND session_id = {order.SessionId.Value} AND total_amount = {order.TotalAmount}
                 FOR UPDATE
                 """).ToListAsync(ct);
-            if (locked.Count == 0) return (null, []);
+            if (locked.Count == 0) return (null, [], null);
+        }
+
+        var session = await context.Sessions.IgnoreQueryFilters().AsNoTracking()
+            .SingleOrDefaultAsync(s => s.Id == order.SessionId, ct);
+        var nowUtc = UtcNow();
+        if (session is not null && !CheckoutGracePolicy.CanStartPayment(session, nowUtc))
+        {
+            return (null, [], new Error("Session.Started", "Payment cannot start at or after session start time."));
         }
 
         var tickets = transaction is null
@@ -462,13 +515,13 @@ public class OrderCheckoutOrchestrator(
                 $"SELECT * FROM tickets WHERE order_id = {order.Id.Value} ORDER BY id FOR UPDATE")
                 .IgnoreQueryFilters().ToListAsync(ct);
         if (tickets.Count == 0 || tickets.Any(t => t.SessionId != order.SessionId || t.TicketStatus != TicketStatus.Reserved))
-            return (null, tickets);
+            return (null, tickets, null);
 
-        var attempt = CheckoutAttempt.Start(order, gold, points, idempotencyKey, quoteId);
+        var attempt = CheckoutAttempt.Start(order, gold, points, idempotencyKey, quoteId, graceMinutes, policyVersion, nowUtc);
         context.CheckoutAttempts.Add(attempt);
         await context.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-        return (attempt, tickets);
+        return (attempt, tickets, null);
     }
 
     private async Task ResetUnchargedClaimAsync(Order order, CheckoutAttempt attempt, CancellationToken ct, string? failureCode = null)
@@ -814,8 +867,9 @@ public class OrderCheckoutOrchestrator(
         {
             // A crash during charge must not free potentially paid seats.
             order.BeginGoldPayment();
-            await context.SaveChangesAsync(ct);
         }
+        attempt.RecordPaymentStart(order, UtcNow());
+        await context.SaveChangesAsync(ct);
         await checkoutLock.EnsureHeldAsync(ct);
         PaymentResult paymentResult;
         try
@@ -1003,6 +1057,106 @@ public class OrderCheckoutOrchestrator(
         return Result.Failure<Guid>(new Error("Loyalty.DebitOutcomeUnknown", "Loyalty points deduction outcome requires manual reconciliation."));
     }
 
+    public Task RecoverPendingCompensationsAsync(CancellationToken ct)
+        => new CheckoutExecutionStrategy(context).ExecuteAsync(() => RecoverPendingCompensationsCoreAsync(ct));
+
+    private async Task RecoverPendingCompensationsCoreAsync(CancellationToken ct)
+    {
+        DateTime now = DateTime.UtcNow;
+        List<Guid> orderIds = await context.CheckoutAttempts.AsNoTracking()
+            .Where(a => a.ClosedAt == null &&
+                        a.DebitState == CheckoutDebitState.RefundPending &&
+                        (a.NextRecoveryAtUtc == null || a.NextRecoveryAtUtc <= now))
+            .OrderBy(a => a.NextRecoveryAtUtc)
+            .Take(100)
+            .Select(a => a.OrderId.Value)
+            .ToListAsync(ct);
+
+        foreach (Guid orderId in orderIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await using CheckoutOrderLock checkoutLock = await CheckoutOrderLock.AcquireAsync(context, orderId, ct);
+                if (!checkoutLock.IsAcquired) continue;
+                using CancellationTokenSource recoveryCancellation =
+                    CancellationTokenSource.CreateLinkedTokenSource(ct, checkoutLock.ConnectionLost);
+                await RecoverPendingCompensationForOrderAsync(orderId, recoveryCancellation.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Pending debit compensation recovery failed for Order {OrderId}", orderId);
+            }
+        }
+    }
+
+    private async Task RecoverPendingCompensationForOrderAsync(Guid orderId, CancellationToken ct)
+    {
+        var orderEntityId = new EntityId<Order>(orderId);
+        // PaidOrderCancellation exclusively owns Paid cancellations; never duplicate its compensation.
+        if (await context.PaidCancellations.AsNoTracking().AnyAsync(p => p.OrderId == orderEntityId, ct))
+            return;
+
+        context.ClearChangeTracker();
+        var order = await context.Orders.SingleOrDefaultAsync(o => o.Id == orderEntityId, ct);
+        if (order is null || order.Status == OrderStatus.Paid)
+            return;
+
+        var attempt = await context.CheckoutAttempts.SingleOrDefaultAsync(
+            a => a.OrderId == order.Id && a.ClosedAt == null && a.DebitState == CheckoutDebitState.RefundPending, ct);
+        if (attempt is null || attempt.DebitPoints is not > 0 || string.IsNullOrWhiteSpace(attempt.RefundKey))
+            return;
+
+        // Fence any prior owner before performing the external network call.
+        attempt.TakeOver(order);
+        await context.SaveChangesAsync(ct);
+
+        var (success, error) = await InvokeBoundedRefundAsync(
+            attempt.UserId, attempt.DebitPoints.Value, orderId, attempt.RefundKey);
+
+        if (success)
+        {
+            attempt.ConfirmDebitRefunded(order);
+            if (!NeedsGoldRecovery(order.GoldCheckoutState))
+                attempt.Close(order, "Payment.Failed");
+            await context.SaveChangesAsync(CancellationToken.None);
+            logger.LogInformation("Recovered pending debit refund for Order {OrderId}", orderId);
+            return;
+        }
+
+        var permanent = IsPermanentRefundConflict(error);
+        attempt.RecordRefundFailure(order, error, permanent, DateTime.UtcNow);
+        await context.SaveChangesAsync(CancellationToken.None);
+        logger.LogWarning(
+            "Debit refund retry {Attempt} failed for Order {OrderId} (permanent={Permanent}): {Error}",
+            attempt.CompensationAttempts, orderId, permanent, error);
+    }
+
+    private static bool IsPermanentRefundConflict(string error)
+    {
+        if (string.IsNullOrWhiteSpace(error)) return false;
+        return error.Contains("Idempotency", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("reconciliation", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("mismatch", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("No successful checkout debit", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("already been compensated", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<(bool Success, string Error)> InvokeBoundedRefundAsync(
+        Guid userId, int pointsToDeduct, Guid orderId, string refundKey)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var result = await loyaltyService.RefundPointsAsync(userId, pointsToDeduct, orderId, refundKey, timeout.Token);
+            return (result.Success, result.Error ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
     private async Task<bool> CompensateLoyaltyPointsAsync(
         Order order, CheckoutAttempt attempt, Guid userId, Guid orderId, int pointsToDeduct, CancellationToken ct)
     {
@@ -1010,14 +1164,17 @@ public class OrderCheckoutOrchestrator(
         attempt.BeginDebitRefund(order, refundKey);
         await context.SaveChangesAsync(CancellationToken.None);
 
-        var refundResult = await loyaltyService.RefundPointsAsync(userId, pointsToDeduct, orderId, refundKey, ct);
+        var (success, error) = await InvokeBoundedRefundAsync(userId, pointsToDeduct, orderId, refundKey);
 
-        if (!refundResult.Success)
+        if (!success)
         {
+            var permanent = IsPermanentRefundConflict(error);
+            attempt.RecordRefundFailure(order, error, permanent, DateTime.UtcNow);
+            await context.SaveChangesAsync(CancellationToken.None);
             logger.LogCritical(
-                "SAGA COMPENSATION FAILED: Could not refund {Points} points for user {UserId}, Order {OrderId}. " +
-                "Manual reconciliation required. Refund error: {Error}",
-                pointsToDeduct, userId, orderId, refundResult.Error);
+                "SAGA COMPENSATION FAILED: Could not refund {Points} points for user {UserId}, Order {OrderId} (permanent={Permanent}). " +
+                "Durable recovery scheduled. Refund error: {Error}",
+                pointsToDeduct, userId, orderId, permanent, error);
             return false;
         }
 
@@ -1038,10 +1195,38 @@ public class OrderCheckoutOrchestrator(
         if (order == null)
             return Result.Failure<Guid>(new Error("Order.NotFound", "Order not found"));
 
+        // Replay of an already finalized Paid order returns original result without re-checking D6 window.
         if (order.Status == OrderStatus.Paid)
         {
             order.MarkAsPaid(transactionId, currency);
             return Result.Success(order.Id.Value);
+        }
+
+        await using var transaction = context.Database.IsRelational() && context.Database.CurrentTransaction is null
+            ? await context.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        if (transaction is not null)
+        {
+            await context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT id FROM sessions WHERE id = {order.SessionId.Value} FOR SHARE", ct);
+        }
+
+        var session = await context.Sessions.IgnoreQueryFilters().AsNoTracking()
+            .SingleOrDefaultAsync(s => s.Id == order.SessionId, ct);
+        var issuanceTimeUtc = UtcNow();
+        if (session is not null &&
+            !CheckoutGracePolicy.CanIssueTickets(session, attempt.GraceMinutes, attempt.PaymentStartedAtUtc ?? attempt.CreatedAt, issuanceTimeUtc))
+        {
+            attempt.MarkIssuanceBlocked(order, "Order.LatePaymentOutsideGrace");
+            if (order.GoldCheckoutState == GoldCheckoutState.Consumed)
+                order.BeginGoldPayment();
+            if (order.Status == OrderStatus.PaymentProcessing)
+                order.MarkPaymentOutcomeUnknown();
+            await context.SaveChangesAsync(CancellationToken.None);
+            if (transaction is not null) await transaction.CommitAsync(CancellationToken.None);
+            return Result.Failure<Guid>(new Error(
+                "Order.LatePaymentOutsideGrace",
+                "Confirmed payment arrived outside the D6 ticket issuance window; technical refund required."));
         }
 
         if (pointsUsed > 0)
@@ -1066,6 +1251,7 @@ public class OrderCheckoutOrchestrator(
             order.PaidAt ?? throw new InvalidOperationException("Confirmed order is missing its persisted payment time.")
         ), ct);
         await context.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
 
         return Result.Success(order.Id.Value);
     }
@@ -1079,7 +1265,11 @@ public class OrderCheckoutOrchestrator(
                 .Where(ticket => ticket.OrderId == order.Id && ticket.TicketStatus == TicketStatus.Reserved)
                 .ToListAsync(ct);
             order.MarkAsFailed();
-            attempt.Close(order);
+            if (attempt.DebitState is not (CheckoutDebitState.RefundPending or CheckoutDebitState.ReconciliationRequired)
+                && !NeedsGoldRecovery(order.GoldCheckoutState))
+            {
+                attempt.Close(order, "Payment.Failed");
+            }
             foreach (Ticket ticket in tickets)
                 ticket.ReleaseReservation(order);
             await context.SaveChangesAsync(ct);

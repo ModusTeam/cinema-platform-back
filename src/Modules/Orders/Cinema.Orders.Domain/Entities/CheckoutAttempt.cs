@@ -1,5 +1,6 @@
 using Cinema.Domain.Common;
 using Cinema.Domain.Exceptions;
+using Cinema.Orders.Domain.Policies;
 
 namespace Cinema.Domain.Entities;
 
@@ -18,6 +19,8 @@ public enum CheckoutDebitState
 
 public sealed class CheckoutAttempt
 {
+    public const int MaxCompensationAttempts = 5;
+
     private CheckoutAttempt() { }
 
     public Guid Id { get; private set; }
@@ -36,13 +39,30 @@ public sealed class CheckoutAttempt
     public string? RefundKey { get; private set; }
     public decimal? AmountToPay { get; private set; }
     public string? ChargeCurrency { get; private set; }
+    public int CompensationAttempts { get; private set; }
+    public DateTime? NextRecoveryAtUtc { get; private set; }
+    public string? LastCompensationError { get; private set; }
+    public int GraceMinutes { get; private set; } = CheckoutGracePolicy.DefaultGraceMinutes;
+    public string PolicyVersion { get; private set; } = CheckoutGracePolicy.DefaultPolicyVersion;
+    public DateTime? PaymentStartedAtUtc { get; private set; }
+    public bool IssuanceBlocked { get; private set; }
     public long OwnerVersion { get; private set; }
     public DateTime CreatedAt { get; private set; }
     public DateTime? ClosedAt { get; private set; }
 
-    public static CheckoutAttempt Start(Order order, bool gold, bool points, string? idempotencyKey = null, Guid? quoteId = null)
+    public static CheckoutAttempt Start(
+        Order order,
+        bool gold,
+        bool points,
+        string? idempotencyKey = null,
+        Guid? quoteId = null,
+        int graceMinutes = CheckoutGracePolicy.DefaultGraceMinutes,
+        string policyVersion = CheckoutGracePolicy.DefaultPolicyVersion,
+        DateTime? nowUtc = null)
     {
+        CheckoutGracePolicy.ValidateGraceMinutes(graceMinutes);
         order.StartPayment();
+        var utc = nowUtc ?? DateTime.UtcNow;
         return new CheckoutAttempt
         {
             Id = Guid.NewGuid(),
@@ -55,9 +75,24 @@ public sealed class CheckoutAttempt
             IdempotencyKey = idempotencyKey,
             QuoteId = quoteId,
             DebitState = CheckoutDebitState.None,
+            GraceMinutes = graceMinutes,
+            PolicyVersion = policyVersion,
             OwnerVersion = order.CheckoutVersion,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = utc
         };
+    }
+
+    public void RecordPaymentStart(Order order, DateTime startedAtUtc)
+    {
+        VerifyOwner(order);
+        PaymentStartedAtUtc ??= startedAtUtc;
+    }
+
+    public void MarkIssuanceBlocked(Order order, string failureCode)
+    {
+        VerifyOwner(order);
+        IssuanceBlocked = true;
+        FailureCode = failureCode;
     }
 
     public void BeginDebit(Order order, int points, string debitKey, decimal amountToPay, string currency)
@@ -101,18 +136,41 @@ public sealed class CheckoutAttempt
         VerifyOwner(order);
         RefundKey = refundKey;
         DebitState = CheckoutDebitState.RefundPending;
+        NextRecoveryAtUtc = DateTime.UtcNow;
     }
 
     public void ConfirmDebitRefunded(Order order)
     {
         VerifyOwner(order);
         DebitState = CheckoutDebitState.Refunded;
+        NextRecoveryAtUtc = null;
+        LastCompensationError = null;
     }
 
-    public void MarkDebitReconciliationRequired(Order order)
+    public void RecordRefundFailure(Order order, string error, bool permanent, DateTime nowUtc)
+    {
+        VerifyOwner(order);
+        CompensationAttempts++;
+        LastCompensationError = error.Length > 500 ? error[..500] : error;
+        if (permanent || CompensationAttempts >= MaxCompensationAttempts)
+        {
+            DebitState = CheckoutDebitState.ReconciliationRequired;
+            NextRecoveryAtUtc = null;
+            return;
+        }
+
+        DebitState = CheckoutDebitState.RefundPending;
+        var backoffSeconds = Math.Min(300, 15 * (1 << Math.Min(4, CompensationAttempts - 1)));
+        NextRecoveryAtUtc = nowUtc.AddSeconds(backoffSeconds);
+    }
+
+    public void MarkDebitReconciliationRequired(Order order, string? error = null)
     {
         VerifyOwner(order);
         DebitState = CheckoutDebitState.ReconciliationRequired;
+        NextRecoveryAtUtc = null;
+        if (error is not null)
+            LastCompensationError = error.Length > 500 ? error[..500] : error;
     }
 
     public void TakeOver(Order order)

@@ -187,6 +187,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("closed_at");
 
+                    b.Property<int>("CompensationAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("compensation_attempts");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -209,10 +213,27 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("failure_code");
 
+                    b.Property<int>("GraceMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("grace_minutes");
+
                     b.Property<string>("IdempotencyKey")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("idempotency_key");
+
+                    b.Property<bool>("IssuanceBlocked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("issuance_blocked");
+
+                    b.Property<string>("LastCompensationError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("last_compensation_error");
+
+                    b.Property<DateTime?>("NextRecoveryAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_recovery_at_utc");
 
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid")
@@ -222,6 +243,16 @@ namespace Cinema.Infrastructure.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("bigint")
                         .HasColumnName("owner_version");
+
+                    b.Property<DateTime?>("PaymentStartedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("payment_started_at_utc");
+
+                    b.Property<string>("PolicyVersion")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("policy_version");
 
                     b.Property<Guid?>("QuoteId")
                         .HasColumnType("uuid")
@@ -255,6 +286,10 @@ namespace Cinema.Infrastructure.Migrations
                     b.HasIndex("OrderId")
                         .IsUnique()
                         .HasDatabaseName("ix_checkout_attempts_order_id")
+                        .HasFilter("closed_at IS NULL");
+
+                    b.HasIndex("DebitState", "NextRecoveryAtUtc")
+                        .HasDatabaseName("ix_checkout_attempts_debit_state_next_recovery_at_utc")
                         .HasFilter("closed_at IS NULL");
 
                     b.HasIndex("UserId", "IdempotencyKey")
