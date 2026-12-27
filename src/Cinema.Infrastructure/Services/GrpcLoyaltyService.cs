@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Exceptions;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Infrastructure.Grpc.Loyalty;
 using Cinema.Infrastructure.Options;
@@ -109,10 +110,54 @@ public class GrpcLoyaltyService(
 
             return (response.Success, response.BalanceAfter, response.ErrorMessage);
         }
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument or StatusCode.NotFound or StatusCode.FailedPrecondition)
+        {
+            logger.LogWarning(ex, "gRPC DeductPoints business rejection for user {UserId}: {Status}", userId, ex.StatusCode);
+            return (false, 0, ex.Status.Detail);
+        }
         catch (RpcException ex)
         {
-            logger.LogError(ex, "gRPC DeductPoints failed for user {UserId}.", userId);
+            logger.LogError(ex, "gRPC DeductPoints outcome unknown for user {UserId}: {Status}", userId, ex.StatusCode);
             return (false, 0, $"Loyalty service error: {ex.Status.Detail}");
+        }
+    }
+
+    public async Task<CheckoutDebitResolutionResult> ResolveCheckoutDebitAsync(
+        Guid userId, Guid orderId, int amount, string idempotencyKey, bool closeIfAbsent, CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await client.ResolveCheckoutDebitAsync(
+                new ResolveCheckoutDebitRequest
+                {
+                    UserId = userId.ToString(),
+                    OrderId = orderId.ToString(),
+                    Amount = amount,
+                    IdempotencyKey = idempotencyKey,
+                    CloseIfAbsent = closeIfAbsent
+                },
+                headers: BuildMetadata(), cancellationToken: ct);
+
+            var status = response.Status switch
+            {
+                Cinema.Infrastructure.Grpc.Loyalty.CheckoutDebitResolutionStatus.Applied =>
+                    Cinema.Application.Common.Interfaces.CheckoutDebitResolutionStatus.Applied,
+                Cinema.Infrastructure.Grpc.Loyalty.CheckoutDebitResolutionStatus.ClosedWithoutDebit =>
+                    Cinema.Application.Common.Interfaces.CheckoutDebitResolutionStatus.ClosedWithoutDebit,
+                Cinema.Infrastructure.Grpc.Loyalty.CheckoutDebitResolutionStatus.Conflict =>
+                    Cinema.Application.Common.Interfaces.CheckoutDebitResolutionStatus.Conflict,
+                _ => Cinema.Application.Common.Interfaces.CheckoutDebitResolutionStatus.Unresolved
+            };
+
+            return new CheckoutDebitResolutionResult(status, response.BalanceAfter, response.ErrorMessage);
+        }
+        catch (RpcException ex)
+        {
+            logger.LogError(ex, "gRPC ResolveCheckoutDebit failed for user {UserId}, Order {OrderId}.", userId, orderId);
+            return new CheckoutDebitResolutionResult(
+                Cinema.Application.Common.Interfaces.CheckoutDebitResolutionStatus.Unresolved,
+                0,
+                $"Loyalty service error: {ex.Status.Detail}");
         }
     }
 
@@ -212,7 +257,7 @@ public class GrpcLoyaltyService(
         return new AdminTransactionHistoryDto(mappedTransactions);
     }
 
-    public async Task<AdminModifyPointsDto> ModifyPointsAsync(Guid userId, string adminId, int points, string reason, CancellationToken ct)
+    public async Task<AdminModifyPointsDto> ModifyPointsAsync(Guid userId, string adminId, int points, string reason, CancellationToken ct, string? operationId = null)
     {
         try
         {
@@ -223,10 +268,18 @@ public class GrpcLoyaltyService(
                 Points = points,
                 Reason = reason
             };
+            if (!string.IsNullOrEmpty(operationId))
+            {
+                request.OperationId = operationId;
+            }
 
             var response = await client.ModifyUserPointsAsync(request, headers: BuildMetadata(), cancellationToken: ct);
             
             return new AdminModifyPointsDto(Guid.Parse(response.UserId), response.Tier, response.Balance, response.Success);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.AlreadyExists)
+        {
+            throw new IdempotencyConflictException(ex.Status.Detail);
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument)
         {
@@ -244,7 +297,7 @@ public class GrpcLoyaltyService(
         { 
             Limit = limit, 
             Skip = skip, 
-            TierFilter = tierFilter ?? string.Empty 
+            TierFilter = tierFilter?.Trim().ToUpperInvariant() ?? string.Empty
         };
         
         if (userIds != null)

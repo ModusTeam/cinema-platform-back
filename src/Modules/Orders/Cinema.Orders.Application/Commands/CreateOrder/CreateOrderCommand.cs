@@ -12,4 +12,6 @@ public class CreateOrderCommand : IRequest<Result<Guid>>
     
     public bool UseLoyaltyPoints { get; set; } 
     public bool ApplyGoldUpgrade { get; set; }
+    public Guid? QuoteId { get; set; }
+    public string? IdempotencyKey { get; set; }
 }

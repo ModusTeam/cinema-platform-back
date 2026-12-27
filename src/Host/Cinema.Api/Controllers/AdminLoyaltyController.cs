@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Cinema.Application.AdminLoyalty.Commands;
 using Cinema.Application.AdminLoyalty.Queries;
 using Cinema.Application.AdminLoyalty.GrantVipStatus;
+using Cinema.Application.Common.Exceptions;
 
 namespace Cinema.Api.Controllers.Admin
 {
@@ -36,13 +37,34 @@ namespace Cinema.Api.Controllers.Admin
         }
 
         [HttpPost("modify-points")]
-        public async Task<IActionResult> ModifyPoints([FromBody] ModifyPointsRequestDto dto)
+        public async Task<IActionResult> ModifyPoints(
+            [FromBody] ModifyPointsRequestDto dto,
+            [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
         {
-            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "UnknownAdmin";
-            var command = new ModifyUserPointsCommand(dto.UserId, adminId, dto.Points, dto.Reason);
-            
-            var result = await _mediator.Send(command);
-            return Ok(result);
+            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                          ?? User.FindFirst("sub")?.Value;
+            if (string.IsNullOrWhiteSpace(adminId))
+                return Unauthorized();
+
+            var command = new ModifyUserPointsCommand(dto.UserId, adminId, dto.Points, dto.Reason, idempotencyKey);
+            try
+            {
+                var result = await _mediator.Send(command);
+                return Ok(result);
+            }
+            catch (IdempotencyConflictException ex)
+            {
+                var problem = new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Conflict",
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path
+                };
+                problem.Extensions["code"] = "AdminLoyalty.IdempotencyConflict";
+                problem.Extensions["traceId"] = HttpContext.TraceIdentifier;
+                return Conflict(problem);
+            }
         }
 
         [HttpGet("users")]

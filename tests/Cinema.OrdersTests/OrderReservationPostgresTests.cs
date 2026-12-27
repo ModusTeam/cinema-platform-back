@@ -191,6 +191,60 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
     }
 
     [Fact]
+    public async Task Checkout_Claim_Rolls_Back_Both_Writes_When_Commit_Fails()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var reserved = await database.ReserveAsync(database.Seat.Id.Value);
+        await using var context = database.NewContext(transactionInterceptor: new RejectCheckoutCommit());
+        var payment = Substitute.For<IPaymentService>();
+        Func<Task> run = () => CreateCheckout(context, payment).ProcessCheckoutAsync(
+            database.UserId, reserved.Value, false, false, "token", TestContext.Current.CancellationToken);
+        await run.Should().ThrowAsync<IOException>().WithMessage("checkout commit interrupted");
+        await using var verify = database.NewContext();
+        (await verify.Orders.SingleAsync(TestContext.Current.CancellationToken)).Status.Should().Be(OrderStatus.Pending);
+        (await verify.CheckoutAttempts.AnyAsync(TestContext.Current.CancellationToken)).Should().BeFalse();
+        await payment.DidNotReceiveWithAnyArgs().ProcessPaymentAsync(default, default!, default!, default);
+    }
+
+    private sealed class RejectCheckoutCommit : DbTransactionInterceptor
+    {
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+            => throw new IOException("checkout commit interrupted");
+    }
+
+    [Fact]
+    public async Task Checkout_Recovery_Fences_An_Old_Owner_And_Prevents_Another_Active_Attempt()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        await database.ReserveAsync(database.Seat.Id.Value);
+        var ct = TestContext.Current.CancellationToken;
+        await using var first = database.NewContext();
+        var order = await first.Orders.SingleAsync(ct);
+        var original = CheckoutAttempt.Start(order, false, true);
+        first.CheckoutAttempts.Add(original);
+        await first.SaveChangesAsync(ct);
+
+        await using var next = database.NewContext();
+        var current = await next.Orders.SingleAsync(ct);
+        var recovered = await next.CheckoutAttempts.SingleAsync(ct);
+        recovered.TakeOver(current);
+        await next.SaveChangesAsync(ct);
+
+        original.Close(order);
+        order.MarkAsFailed();
+        Func<Task> stale = () => first.SaveChangesAsync(ct);
+        await stale.Should().ThrowAsync<DbUpdateConcurrencyException>();
+        next.CheckoutAttempts.Add(CheckoutAttempt.Start(current, false, true));
+        Func<Task> duplicate = () => next.SaveChangesAsync(ct);
+        (await duplicate.Should().ThrowAsync<DbUpdateException>()).Which.InnerException
+            .Should().BeOfType<PostgresException>().Which.SqlState.Should().Be(PostgresErrorCodes.UniqueViolation);
+        await using var verify = database.NewContext();
+        (await verify.CheckoutAttempts.SingleAsync(ct)).ClosedAt.Should().BeNull();
+        (await verify.Orders.SingleAsync(ct)).Status.Should().Be(OrderStatus.PaymentProcessing);
+    }
+
+    [Fact]
     public async Task Concurrent_Payment_Facts_Checkouts_Commit_One_Charge_And_One_Fact()
     {
         await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
@@ -212,12 +266,18 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         {
             Result<Guid> second = await RunPaymentFactsCheckoutAsync(services, database, reserved.Value, payment);
             second.Error.Code.Should().Be("Order.CheckoutInProgress");
+            await using ApplicationDbContext snapshot = database.NewContext();
+            var attempt = await snapshot.CheckoutAttempts.SingleAsync(TestContext.Current.CancellationToken);
+            attempt.OrderId.Value.Should().Be(reserved.Value);
+            attempt.ReservedTotal.Should().Be(50m);
+            attempt.ClosedAt.Should().BeNull();
         }
         finally { release.TrySetResult(); }
         (await first).IsSuccess.Should().BeTrue();
         await payment.Received(1).ProcessPaymentAsync(50m, "UAH", "token", Arg.Any<CancellationToken>());
         await using ApplicationDbContext verify = database.NewContext();
         (await verify.Orders.SingleAsync(TestContext.Current.CancellationToken)).PaidAt.Should().NotBeNull();
+        (await verify.CheckoutAttempts.SingleAsync(TestContext.Current.CancellationToken)).ClosedAt.Should().NotBeNull();
         (await verify.Set<MassTransit.EntityFrameworkCoreIntegration.OutboxMessage>().CountAsync(
             TestContext.Current.CancellationToken)).Should().Be(3);
     }
@@ -783,6 +843,75 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         Order order = await verify.Orders.SingleAsync(TestContext.Current.CancellationToken);
         order.Id.Value.Should().Be(result.Value.Id);
         (await verify.Tickets.SingleAsync(TestContext.Current.CancellationToken)).TicketStatus.Should().Be(TicketStatus.Reserved);
+    }
+
+    [Fact]
+    public async Task ReservationReplay_Receipt_Failure_Rolls_Back_Order_And_Tickets()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var ct = TestContext.Current.CancellationToken;
+        await database.Context.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE reservation_receipts ADD CONSTRAINT reject_test_receipt CHECK (false)", ct);
+        ICurrentUserService current = Substitute.For<ICurrentUserService>();
+        current.UserId.Returns(database.UserId);
+        ISeatLockingService locks = Substitute.For<ISeatLockingService>();
+        locks.ValidateAndExtendLockAsync(database.Session.Id.Value, database.Seat.Id.Value, database.UserId,
+            Arg.Any<CancellationToken>()).Returns(true);
+        IPriceCalculator prices = Substitute.For<IPriceCalculator>();
+        prices.CalculatePrice(Arg.Any<Pricing>(), Arg.Any<EntityId<SeatType>>(), Arg.Any<DateTime>()).Returns(50m);
+        var handler = new ReserveOrderCommandHandler(new OrderReservationService(database.Context, prices),
+            current, locks, database.Context);
+        var command = new ReserveOrderCommand(database.Session.Id.Value, [database.Seat.Id.Value], "rollback");
+        var failure = await Assert.ThrowsAsync<DbUpdateException>(() => handler.Handle(command, ct));
+        failure.InnerException.Should().BeOfType<PostgresException>()
+            .Which.ConstraintName.Should().Be("reject_test_receipt");
+        await using var verify = database.NewContext();
+        (await verify.Orders.AnyAsync(ct)).Should().BeFalse();
+        (await verify.Tickets.AnyAsync(ct)).Should().BeFalse();
+        (await verify.ReservationReceipts.AnyAsync(ct)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ReservationReplay_Serializes_Same_Key_And_Preserves_Original_Response()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Seat second = await database.AddSeatAsync();
+        Guid firstId = database.Seat.Id.Value;
+        Guid secondId = second.Id.Value;
+        Guid session = database.Session.Id.Value;
+        ISeatLockingService locks = Substitute.For<ISeatLockingService>();
+        locks.ValidateAndExtendLockAsync(session, Arg.Any<Guid>(), database.UserId, Arg.Any<CancellationToken>()).Returns(true);
+        IPriceCalculator prices = Substitute.For<IPriceCalculator>();
+        prices.CalculatePrice(Arg.Any<Pricing>(), Arg.Any<EntityId<SeatType>>(), Arg.Any<DateTime>()).Returns(50m);
+
+        async Task<Result<ReservedOrderDto>> Reserve(Guid userId, List<Guid> seats)
+        {
+            await using ApplicationDbContext context = database.NewContext(retries: true);
+            ICurrentUserService current = Substitute.For<ICurrentUserService>();
+            current.UserId.Returns(userId);
+            var handler = new ReserveOrderCommandHandler(new OrderReservationService(context, prices), current, locks, context);
+            return await handler.Handle(new ReserveOrderCommand(session, seats, "reserve-a"), ct);
+        }
+
+        var responses = await Task.WhenAll(Reserve(database.UserId, [firstId, secondId]),
+            Reserve(database.UserId, [secondId, firstId]));
+        responses.Should().OnlyContain(r => r.IsSuccess);
+        var original = responses[0].Value;
+        responses[1].Value.Should().Be(original);
+        original.TotalAmount.Should().Be(100m);
+        await locks.Received(2).ValidateAndExtendLockAsync(session, Arg.Any<Guid>(), database.UserId, Arg.Any<CancellationToken>());
+
+        await using var verify = database.NewContext();
+        Order order = await verify.Orders.SingleAsync(ct);
+        order.MarkAsCancelled();
+        await verify.SaveChangesAsync(ct);
+        locks.ValidateAndExtendLockAsync(session, Arg.Any<Guid>(), database.UserId, Arg.Any<CancellationToken>()).Returns(false);
+        (await Reserve(database.UserId, [firstId, secondId])).Value.Should().Be(original);
+        (await Reserve(database.UserId, [firstId])).Error.Code.Should().Be("Order.IdempotencyConflict");
+        (await Reserve(Guid.NewGuid(), [firstId, secondId])).Error.Code.Should().Be("Order.LockExpired");
+        (await verify.Orders.AsNoTracking().SingleAsync(ct)).Status.Should().Be(OrderStatus.Cancelled);
+        (await verify.Tickets.CountAsync(ct)).Should().Be(2);
     }
 
     [Fact]

@@ -18,6 +18,9 @@ public interface ILoyaltyService
     Task<(bool Success, int BalanceAfter, string Error)> DeductPointsAsync(
         Guid userId, int amount, Guid orderId, string idempotencyKey, CancellationToken ct = default);
 
+    Task<CheckoutDebitResolutionResult> ResolveCheckoutDebitAsync(
+        Guid userId, Guid orderId, int amount, string idempotencyKey, bool closeIfAbsent, CancellationToken ct = default);
+
     Task<(bool Success, string Error)> RefundPointsAsync(
         Guid userId, int amount, Guid orderId, string idempotencyKey, CancellationToken ct = default);
 
@@ -27,6 +30,47 @@ public interface ILoyaltyService
     Task<(bool Success, string Error)> RollbackGoldUpgradeAsync(
         Guid userId, Guid orderId, CancellationToken ct = default);
 }
+
+public enum PointDebitStatus
+{
+    Applied,
+    Rejected,
+    Unknown
+}
+
+public record PointDebitOutcome(PointDebitStatus Status, int BalanceAfter, string Error);
+
+public static class PointDebitClassifier
+{
+    public static PointDebitOutcome Classify(bool success, int balanceAfter, string? error)
+    {
+        if (success)
+            return new PointDebitOutcome(PointDebitStatus.Applied, balanceAfter, string.Empty);
+
+        var detail = error ?? string.Empty;
+        if (detail.StartsWith("Loyalty service error:", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("Internal server error", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("reconciliation", StringComparison.OrdinalIgnoreCase))
+        {
+            return new PointDebitOutcome(PointDebitStatus.Unknown, 0, detail);
+        }
+
+        return new PointDebitOutcome(PointDebitStatus.Rejected, balanceAfter, detail);
+    }
+}
+
+public enum CheckoutDebitResolutionStatus
+{
+    Applied,
+    ClosedWithoutDebit,
+    Unresolved,
+    Conflict
+}
+
+public record CheckoutDebitResolutionResult(
+    CheckoutDebitResolutionStatus Status,
+    int BalanceAfter,
+    string Error);
 
 public record LoyaltyProfileDto(
     int Balance,

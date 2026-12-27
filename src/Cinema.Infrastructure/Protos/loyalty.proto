@@ -49,6 +49,14 @@ enum AchievementStrategy {
   ACHIEVEMENT_STRATEGY_STREAK = 3;
 }
 
+enum CheckoutDebitResolutionStatus {
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_UNSPECIFIED = 0;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_APPLIED = 1;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_CLOSED_WITHOUT_DEBIT = 2;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_UNRESOLVED = 3;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_CONFLICT = 4;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Service
 // ─────────────────────────────────────────────────────────────────────────────
@@ -58,6 +66,7 @@ service LoyaltyService {
   rpc GetFullProfile(GetFullProfileRequest) returns (GetFullProfileResponse);
   rpc GetTransactions(GetTransactionsRequest) returns (GetTransactionsResponse);
   rpc DeductPoints(DeductPointsRequest) returns (DeductPointsResponse);
+  rpc ResolveCheckoutDebit(ResolveCheckoutDebitRequest) returns (ResolveCheckoutDebitResponse);
   rpc UseGoldUpgrade(UseGoldUpgradeRequest) returns (UseGoldUpgradeResponse);
   rpc RefundPoints(RefundPointsRequest) returns (RefundPointsResponse);
   rpc CalculateDiscount(CalculateDiscountRequest) returns (CalculateDiscountResponse);
@@ -150,6 +159,20 @@ message DeductPointsRequest {
 
 message DeductPointsResponse {
   bool success = 1;
+  int32 balance_after = 2;
+  string error_message = 3;
+}
+
+message ResolveCheckoutDebitRequest {
+  string user_id = 1;
+  string order_id = 2;
+  int32 amount = 3;
+  string idempotency_key = 4;
+  bool close_if_absent = 5;
+}
+
+message ResolveCheckoutDebitResponse {
+  CheckoutDebitResolutionStatus status = 1;
   int32 balance_after = 2;
   string error_message = 3;
 }
@@ -253,6 +276,7 @@ message ModifyUserPointsRequest {
   string admin_id = 2;
   int32 points = 3;
   string reason = 4;
+  optional string operation_id = 5;
 }
 
 message ModifyUserPointsResponse {

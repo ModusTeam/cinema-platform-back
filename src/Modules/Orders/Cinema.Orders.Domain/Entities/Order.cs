@@ -222,12 +222,17 @@ public class Order : BaseEntity
         AddDomainEvent(new OrderCancelledDomainEvent(this));
     }
 
+    public long CheckoutVersion { get; private set; }
+
+    internal long RenewCheckoutOwnership() => ++CheckoutVersion;
+
     public void StartPayment()
     {
         if (Status == OrderStatus.PaymentProcessing)
             return;
         if (Status != OrderStatus.Pending)
             throw new DomainException($"Cannot start payment for an order in {Status} status.");
+        RenewCheckoutOwnership();
         Status = OrderStatus.PaymentProcessing;
     }
 

@@ -16,6 +16,7 @@ public class StartCheckoutCommandHandler(
 
         return checkoutOrchestrator.ProcessCheckoutAsync(
             userId.Value, request.OrderId, request.ApplyGoldUpgrade,
-            request.UseLoyaltyPoints, request.PaymentToken, ct);
+            request.UseLoyaltyPoints, request.PaymentToken, ct,
+            request.QuoteId, request.IdempotencyKey);
     }
 }

@@ -6,13 +6,17 @@ public interface IOrderCheckoutOrchestrator
 {
     Task RecoverGoldCheckoutsAsync(CancellationToken ct);
 
+    Task<Result<Guid>> CancelUncertainDebitAsync(Guid userId, Guid orderId, CancellationToken ct);
+
     Task<Result<Guid>> ProcessCheckoutAsync(
         Guid userId,
         Guid orderId,
         bool applyGoldUpgrade,
         bool useLoyaltyPoints,
         string paymentToken,
-        CancellationToken ct);
+        CancellationToken ct,
+        Guid? quoteId = null,
+        string? idempotencyKey = null);
 
     Task<Result<Guid>> ProcessCheckoutAsync(
         Guid userId,
@@ -22,5 +26,7 @@ public interface IOrderCheckoutOrchestrator
         bool applyGoldUpgrade,
         bool useLoyaltyPoints,
         string paymentToken,
-        CancellationToken ct);
+        CancellationToken ct,
+        Guid? quoteId = null,
+        string? idempotencyKey = null);
 }

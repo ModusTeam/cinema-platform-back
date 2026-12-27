@@ -2,6 +2,7 @@ using Cinema.Infrastructure.Grpc.Loyalty;
 using Cinema.Infrastructure.Options;
 using Cinema.Infrastructure.Services;
 using FluentAssertions;
+using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -12,6 +13,21 @@ namespace Cinema.OrdersTests;
 
 public class GrpcGoldCheckoutTests
 {
+    [Fact]
+    public void Gold_Messages_Match_The_Loyalty_Wire_Examples()
+    {
+        byte[] request = Convert.FromHexString("0A017512016F");
+        byte[] response = Convert.FromHexString("12054552524F52");
+        var decoded = UseGoldUpgradeRequest.Parser.ParseFrom(request);
+        decoded.UserId.Should().Be("u");
+        decoded.OrderId.Should().Be("o");
+        decoded.ToByteArray().Should().Equal(request);
+        var error = UseGoldUpgradeResponse.Parser.ParseFrom(response);
+        error.Success.Should().BeFalse();
+        error.ErrorMessage.Should().Be("ERROR");
+        error.ToByteArray().Should().Equal(response);
+    }
+
     [Theory]
     [InlineData(StatusCode.DeadlineExceeded)]
     [InlineData(StatusCode.Unavailable)]

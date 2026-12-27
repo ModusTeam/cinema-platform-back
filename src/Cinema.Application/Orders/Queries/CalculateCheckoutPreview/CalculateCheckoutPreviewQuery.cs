@@ -1,3 +1,4 @@
+using Cinema.Domain.Entities;
 using Cinema.Domain.Shared;
 using MediatR;
 
@@ -7,7 +8,8 @@ public record CalculateCheckoutPreviewQuery(
     Guid SessionId,
     List<Guid> SeatIds,
     bool UseLoyaltyPoints,
-    bool ApplyGoldUpgrade) : IRequest<Result<CheckoutPreviewDto>>;
+    bool ApplyGoldUpgrade,
+    Guid? OrderId = null) : IRequest<Result<CheckoutPreviewDto>>;
 
 public record CheckoutPreviewDto(
     string Currency,
@@ -19,7 +21,11 @@ public record CheckoutPreviewDto(
     CheckoutGoldUpgradePreviewDto GoldUpgrade,
     CheckoutLoyaltyPointsPreviewDto LoyaltyPoints,
     IReadOnlyCollection<CheckoutTicketPreviewDto> Tickets,
-    IReadOnlyCollection<string> Warnings);
+    IReadOnlyCollection<string> Warnings,
+    Guid? QuoteId = null,
+    Guid? OrderId = null,
+    string PolicyVersion = CheckoutQuote.CurrentPolicyVersion,
+    DateTime? ExpiresAtUtc = null);
 
 public record CheckoutGoldUpgradePreviewDto(
     bool Requested,

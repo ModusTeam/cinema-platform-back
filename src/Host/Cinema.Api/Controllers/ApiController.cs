@@ -42,6 +42,8 @@ public abstract class ApiController : ControllerBase
             "MovieImage.Unavailable" => StatusCodes.Status503ServiceUnavailable,
             "MovieImage.ProviderFailure" => StatusCodes.Status502BadGateway,
             "MovieImage.Timeout" => StatusCodes.Status504GatewayTimeout,
+            "Order.IdempotencyConflict" => StatusCodes.Status409Conflict,
+            "Order.QuoteChanged" => StatusCodes.Status409Conflict,
             "Seat.Locked" => StatusCodes.Status409Conflict,
             "Session.Busy" => StatusCodes.Status409Conflict,
             "Hall.LayoutLocked" => StatusCodes.Status409Conflict,
@@ -65,6 +67,11 @@ public abstract class ApiController : ControllerBase
 
         problemDetails.Extensions.Add("code", error.Code);
         problemDetails.Extensions.Add("traceId", HttpContext.TraceIdentifier);
+        if (error.Metadata is not null)
+        {
+            var key = error.Code == "Order.QuoteChanged" ? "quote" : "metadata";
+            problemDetails.Extensions.Add(key, error.Metadata);
+        }
 
         return StatusCode(statusCode, problemDetails);
     }
@@ -78,6 +85,8 @@ public abstract class ApiController : ControllerBase
             "MovieImage.Timeout" => "Image Storage Timeout",
             var code when code.Contains("NotFound") => "Resource Not Found",
             var code when code.Contains("Validation") => "Validation Error",
+            "Order.IdempotencyConflict" => "Conflict",
+            "Order.QuoteChanged" => "Conflict",
             "Seat.Locked" => "Conflict",
             "Session.Busy" => "Conflict",
             "Hall.LayoutLocked" => "Conflict",

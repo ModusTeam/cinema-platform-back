@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Common;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +18,9 @@ public interface IApplicationDbContext
     DbSet<Genre> Genres { get; }
     DbSet<PricingItem> PricingItems { get; }
     DbSet<Order> Orders { get; }
+    DbSet<CheckoutAttempt> CheckoutAttempts { get; }
+    DbSet<CheckoutQuote> CheckoutQuotes { get; }
+    DbSet<ReservationReceipt> ReservationReceipts { get; }
     DbSet<RefundOperation> RefundOperations { get; }
     DbSet<PaidCancellation> PaidCancellations { get; }
     DbSet<User> Users { get; }

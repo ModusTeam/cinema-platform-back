@@ -25,6 +25,20 @@ namespace Cinema.OrdersTests;
 public class OrderCheckoutCharacterizationTests
 {
     [Fact]
+    public void Ticket_Purchase_Declares_Version_And_Event_Identity()
+    {
+        Guid eventId = Guid.NewGuid();
+        var data = new NestJsTicketPurchasedDto(eventId, Guid.NewGuid(), Guid.NewGuid(),
+            100, 100, 0, "STANDARD", DateTime.UnixEpoch, "", "", "", DateTime.UnixEpoch,
+            "", 100, 0, 100, Guid.NewGuid(), DateTime.UnixEpoch);
+        var envelope = new NestJsTicketPurchasedEvent("TicketPurchased", data);
+        var payload = System.Text.Json.JsonSerializer.SerializeToElement(envelope).GetProperty("data");
+
+        payload.GetProperty("eventId").GetGuid().Should().Be(eventId);
+        payload.GetProperty("schemaVersion").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
     public async Task Confirmation_recovery_does_not_hide_a_conflicting_persisted_currency()
     {
         await using CheckoutFixture f = await CheckoutFixture.CreateAsync();

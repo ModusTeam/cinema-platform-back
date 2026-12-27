@@ -16,5 +16,9 @@ public class CreateOrderValidator : AbstractValidator<CreateOrderCommand>
 
         RuleFor(x => x.PaymentToken)
             .NotEmpty().WithMessage("Payment token is required.");
+
+        RuleFor(x => x.IdempotencyKey)
+            .NotEmpty().MaximumLength(128).Matches("^[!-~]+$")
+            .When(x => x.IdempotencyKey is not null);
     }
 }

@@ -21,7 +21,11 @@ public record NestJsTicketPurchasedDto(
     [property: JsonPropertyName("totalPrice")]  double  TotalPrice,
     [property: JsonPropertyName("sessionId")] Guid SessionId,
     [property: JsonPropertyName("paidAt")] DateTime PaidAt
-);
+)
+{
+    [JsonPropertyName("schemaVersion")]
+    public int SchemaVersion => 1;
+}
 
 public record NestJsTicketPurchasedEvent(
     [property: JsonPropertyName("pattern")] string                   Pattern,

@@ -22,7 +22,10 @@ public class OrderReservationService(
 
         return await strategy.ExecuteAsync(async () =>
         {
-            using var transaction = await context.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            // A keyed reservation commits its receipt in the caller's transaction.
+            await using var transaction = context.Database.CurrentTransaction is null
+                ? await context.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+                : null;
             try
             {
                 await context.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
@@ -74,7 +77,7 @@ public class OrderReservationService(
                 context.Tickets.AddRange(tickets);
                 await context.SaveChangesAsync(ct);
                 
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 
                 return Result.Success(order.Id.Value);
             }
@@ -82,18 +85,18 @@ public class OrderReservationService(
                 postgres.SqlState == PostgresErrorCodes.UniqueViolation &&
                 postgres.ConstraintName == "ix_tickets_session_id_seat_id")
             {
-                await transaction.RollbackAsync(ct);
+                if (transaction is not null) await transaction.RollbackAsync(ct);
                 return Result.Failure<Guid>(new Error("Order.SeatsSold", "Seats already sold."));
             }
             catch (InvalidOperationException exception) when (exception.InnerException is PostgresException postgres &&
                 postgres.SqlState == PostgresErrorCodes.LockNotAvailable)
             {
-                await transaction.RollbackAsync(ct);
+                if (transaction is not null) await transaction.RollbackAsync(ct);
                 return Result.Failure<Guid>(new Error("Order.SeatsUnavailable", "Seats are being reserved."));
             }
             catch (Exception)
             {
-                await transaction.RollbackAsync(ct);
+                if (transaction is not null) await transaction.RollbackAsync(ct);
                 throw;
             }
         });

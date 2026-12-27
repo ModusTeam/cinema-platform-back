@@ -83,10 +83,67 @@ public class CalculateCheckoutPreviewQueryHandler(
                 new Error("Order.SeatsNotActive", "Seats not active."));
         }
 
+        Order? existingOrder = null;
+        Dictionary<Guid, decimal>? reservedTicketPrices = null;
+        if (request.OrderId.HasValue)
+        {
+            var orderId = new EntityId<Order>(request.OrderId.Value);
+            existingOrder = await context.Orders
+                .AsNoTracking()
+                .FirstOrDefaultAsync(o => o.Id == orderId && o.UserId == userId.Value, ct);
+            if (existingOrder is null)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.NotFound", "Order not found or unauthorized."));
+            }
+
+            if (existingOrder.Status != OrderStatus.Pending)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Only pending orders can be previewed for checkout."));
+            }
+
+            if (existingOrder.SessionId != sessionId)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Order does not match the requested session."));
+            }
+
+            var orderTickets = await context.Tickets
+                .AsNoTracking()
+                .Where(t => t.OrderId == existingOrder.Id && t.TicketStatus == TicketStatus.Reserved)
+                .ToListAsync(ct);
+
+            if (orderTickets.Count == 0)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Order has no reserved tickets."));
+            }
+
+            var orderSeatIds = orderTickets.Select(t => t.SeatId.Value).Order().ToList();
+            if (seatIds.Count == 0)
+            {
+                seatIds = orderSeatIds;
+                targetSeatIds = seatIds.Select(id => new EntityId<Seat>(id)).ToList();
+                seats = await context.Seats
+                    .AsNoTracking()
+                    .Where(s => targetSeatIds.Contains(s.Id))
+                    .ToListAsync(ct);
+            }
+            else if (!seatIds.Order().SequenceEqual(orderSeatIds))
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Requested seats do not match the reserved order."));
+            }
+
+            reservedTicketPrices = orderTickets.ToDictionary(t => t.SeatId.Value, t => t.PriceSnapshot);
+        }
+
         var areSeatsSold = await context.Tickets
             .AsNoTracking()
             .AnyAsync(t => targetSeatIds.Contains(t.SeatId)
                            && t.SessionId == sessionId
+                           && (existingOrder == null || t.OrderId != existingOrder.Id)
                            && (t.TicketStatus == TicketStatus.Reserved || t.TicketStatus == TicketStatus.Valid || t.TicketStatus == TicketStatus.Used), ct);
 
         if (areSeatsSold)
@@ -95,7 +152,7 @@ public class CalculateCheckoutPreviewQueryHandler(
                 new Error("Order.SeatsSold", "Seats already sold."));
         }
 
-        var selectedTickets = BuildSelectedTickets(seatIds, seats, session);
+        var selectedTickets = BuildSelectedTickets(seatIds, seats, session, reservedTicketPrices);
         var originalAmount = selectedTickets.Sum(t => t.OriginalPrice);
         var ticketFinalPrices = selectedTickets.ToDictionary(t => t.SeatId, t => t.OriginalPrice);
         var warnings = new List<string>();
@@ -139,6 +196,31 @@ public class CalculateCheckoutPreviewQueryHandler(
             request.UseLoyaltyPoints,
             loyaltyPoints.Value);
 
+        var quoteBaseline = existingOrder?.BookingDate ?? DateTime.UtcNow;
+        var candidateExpiry = quoteBaseline.AddMinutes(15);
+        var expiresAtUtc = candidateExpiry < session.StartTime ? candidateExpiry : session.StartTime;
+
+        var quote = CheckoutQuote.Create(
+            userId.Value,
+            existingOrder?.Id,
+            sessionId,
+            seatIds,
+            request.ApplyGoldUpgrade,
+            request.UseLoyaltyPoints,
+            Currency,
+            originalAmount,
+            goldUpgrade.Value.Applied ? goldUpgrade.Value.DiscountAmount : 0m,
+            goldUpgrade.Value.Applied ? goldUpgrade.Value.SeatId : null,
+            amountAfterGoldUpgrade,
+            loyaltyPoints.Value.Applied ? loyaltyPoints.Value.PointsToDeduct : 0,
+            loyaltyPoints.Value.Applied ? loyaltyPoints.Value.DiscountAmount : 0m,
+            finalAmountToPay,
+            canCheckout,
+            expiresAtUtc);
+
+        context.CheckoutQuotes.Add(quote);
+        await context.SaveChangesAsync(ct);
+
         var ticketDtos = selectedTickets
             .Select(t => new CheckoutTicketPreviewDto(
                 t.SeatId,
@@ -159,13 +241,18 @@ public class CalculateCheckoutPreviewQueryHandler(
             goldUpgrade.Value,
             loyaltyPoints.Value,
             ticketDtos,
-            warnings));
+            warnings,
+            quote.Id,
+            existingOrder?.Id.Value,
+            quote.PolicyVersion,
+            quote.ExpiresAtUtc));
     }
 
     private List<SelectedTicketPreview> BuildSelectedTickets(
         IReadOnlyCollection<Guid> orderedSeatIds,
         IReadOnlyCollection<Seat> seats,
-        Session session)
+        Session session,
+        IReadOnlyDictionary<Guid, decimal>? reservedTicketPrices = null)
     {
         var seatsById = seats.ToDictionary(s => s.Id.Value);
         var priceCache = new Dictionary<EntityId<SeatType>, decimal>();
@@ -174,7 +261,12 @@ public class CalculateCheckoutPreviewQueryHandler(
         foreach (var seatId in orderedSeatIds)
         {
             var seat = seatsById[seatId];
-            if (!priceCache.TryGetValue(seat.SeatTypeId, out var price))
+            decimal price;
+            if (reservedTicketPrices is not null && reservedTicketPrices.TryGetValue(seatId, out var snapshotPrice))
+            {
+                price = snapshotPrice;
+            }
+            else if (!priceCache.TryGetValue(seat.SeatTypeId, out price))
             {
                 price = priceCalculator.CalculatePrice(session.Pricing!, seat.SeatTypeId, session.StartTime);
                 priceCache[seat.SeatTypeId] = price;

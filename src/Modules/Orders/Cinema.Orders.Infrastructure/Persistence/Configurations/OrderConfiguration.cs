@@ -33,6 +33,7 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
 
         builder.Property(x => x.Status)
             .HasConversion<int>();
+        builder.Property(x => x.CheckoutVersion).IsConcurrencyToken();
 
         builder.Property(x => x.PaymentTransactionId)
             .HasMaxLength(255);
