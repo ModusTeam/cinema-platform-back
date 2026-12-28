@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Constants;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Services;
 using Cinema.Domain.Common;
@@ -11,7 +12,9 @@ namespace Cinema.Application.Sessions.Commands.CreateSession;
 
 public class CreateSessionCommandHandler(
     SessionSchedulingService schedulingService, 
-    IApplicationDbContext context) 
+    IApplicationDbContext context,
+    ICurrentUserService? currentUser = null,
+    ICinemaAccessService? cinemaAccess = null) 
     : IRequestHandler<CreateSessionCommand, Result<Guid>>
 {
     public async Task<Result<Guid>> Handle(CreateSessionCommand request, CancellationToken ct)
@@ -22,9 +25,18 @@ public class CreateSessionCommandHandler(
 
         async Task<Result<Guid>> ExecuteCoreAsync()
         {
-            bool hallActive = await context.Halls.AnyAsync(h => h.Id == hallId && h.IsActive, ct);
-            if (!hallActive)
+            var hallInfo = await context.Halls.AsNoTracking()
+                .Where(h => h.Id == hallId && h.IsActive)
+                .Select(h => new { h.Id, h.CinemaId })
+                .FirstOrDefaultAsync(ct);
+            if (hallInfo is null)
                 return Result.Failure<Guid>(new Error("Session.HallNotFound", "Hall not found or inactive."));
+
+            if (currentUser is not null && cinemaAccess is not null && !currentUser.IsInRole(Roles.Admin))
+            {
+                if (!await cinemaAccess.CanAccessCinemaAsync(currentUser.UserId, false, hallInfo.CinemaId, ct))
+                    return Result.Failure<Guid>(new Error("Auth.ForbiddenCinema", "Manager is not assigned to this cinema."));
+            }
             bool pricingExists = await context.Pricings.AnyAsync(p => p.Id == pricingId, ct);
             if (!pricingExists)
                 return Result.Failure<Guid>(new Error("Session.PricingNotFound", "Pricing policy not found."));

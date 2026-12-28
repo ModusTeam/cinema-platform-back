@@ -13,7 +13,7 @@ public class LanguagesController : ApiController
         return Ok(await Mediator.Send(new GetLanguagesQuery(), ct));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateLanguageCommand command, CancellationToken ct)
     {

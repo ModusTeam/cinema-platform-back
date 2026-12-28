@@ -35,7 +35,7 @@ public class MoviesController : ApiController
         _backgroundJobClient = backgroundJobClient;
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("images/upload")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MovieImageUploadService.MaxFileBytes + 64 * 1024)]
@@ -57,7 +57,7 @@ public class MoviesController : ApiController
         return HandleResult(await uploader.UploadAsync(content, request.Kind, ct));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpGet("tmdb-search")]
     public async Task<IActionResult> SearchTmdb([FromQuery] string query)
     {
@@ -65,7 +65,7 @@ public class MoviesController : ApiController
         return Ok(result.Adapt<List<TmdbSearchResultDto>>());
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> Create([FromBody] CreateMovieCommand command)
@@ -73,7 +73,7 @@ public class MoviesController : ApiController
         return HandleResult(await Mediator.Send(command));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("import")]
     public IActionResult Import([FromBody] ImportMovieCommand command)
     {
@@ -115,7 +115,7 @@ public class MoviesController : ApiController
         return HandleResult(mappedResult);
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPatch("{id:guid}/title")]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> RenameMovie(Guid id, [FromBody] RenameMovieDto dto)
@@ -123,7 +123,7 @@ public class MoviesController : ApiController
         return HandleResult(await Mediator.Send(new RenameMovieCommand(id, dto.Title)));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPatch("{id:guid}/images")]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> UpdateImages(Guid id, [FromBody] UpdateMovieImagesDto dto)
@@ -134,7 +134,7 @@ public class MoviesController : ApiController
                 dto.HasPosterUrl, dto.HasBackdropUrl, dto.HasTrailerUrl)));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPatch("{id:guid}/details")]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> UpdateDetails(Guid id, [FromBody] UpdateMovieDetailsDto dto)
@@ -145,7 +145,7 @@ public class MoviesController : ApiController
                 dto.CountryIds, dto.OriginalLanguageId, dto.HasOriginalLanguageId, dto.OriginalTitle, dto.HasOriginalTitle)));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPatch("{id:guid}/status")]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> UpdateStatus(Guid id, [FromBody] MovieStatus status)
@@ -154,13 +154,13 @@ public class MoviesController : ApiController
     }
     
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("{id:guid}/refresh-tmdb")]
     public async Task<IActionResult> RefreshFromTmdb(Guid id)
     {
         return HandleResult(await Mediator.Send(new RefreshMovieFromTmdbCommand(id)));
     }
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpDelete("{id:guid}")]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> Delete(Guid id)
@@ -168,7 +168,7 @@ public class MoviesController : ApiController
         return HandleResult(await Mediator.Send(new DeleteMovieCommand(id)));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpGet("deleted")]
     public async Task<ActionResult<PaginatedList<MovieListDto>>> GetDeleted([FromQuery] GetDeletedMoviesQuery query)
     {
@@ -186,7 +186,7 @@ public class MoviesController : ApiController
         return Ok(paginatedDtos);
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("{id:guid}/restore")]
     [ServiceFilter(typeof(MovieCacheInvalidationFilter))]
     public async Task<IActionResult> Restore(Guid id)

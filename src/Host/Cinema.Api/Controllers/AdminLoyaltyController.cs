@@ -12,7 +12,7 @@ namespace Cinema.Api.Controllers.Admin
 {
     [ApiController]
     [Route("api/admin/loyalty")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Support")]
     public class AdminLoyaltyController : ControllerBase
     {
         private readonly ISender _mediator;
@@ -36,6 +36,7 @@ namespace Cinema.Api.Controllers.Admin
             return Ok(result);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost("modify-points")]
         public async Task<IActionResult> ModifyPoints(
             [FromBody] ModifyPointsRequestDto dto,
@@ -83,6 +84,7 @@ namespace Cinema.Api.Controllers.Admin
             return Ok(result);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost("users/{userId}/vip")]
         public async Task<IActionResult> GrantVipStatus(Guid userId, [FromBody] GrantVipRequestDto dto)
         {
@@ -102,6 +104,7 @@ namespace Cinema.Api.Controllers.Admin
             }
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost("gold-compensations")]
         public async Task<IActionResult> CompensateGoldLoss(
             [FromBody] CompensateGoldLossRequestDto dto,

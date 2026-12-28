@@ -12,6 +12,8 @@ namespace Cinema.Application.Common.Interfaces;
 public interface IApplicationDbContext
 {
     DbSet<CinemaVenue> Cinemas { get; }
+    DbSet<UserCinemaAssignment> UserCinemaAssignments { get; }
+    DbSet<StaffAuditLog> StaffAuditLogs { get; }
     DbSet<Hall> Halls { get; }
     DbSet<Seat> Seats { get; }
     DbSet<SeatType> SeatTypes { get; }

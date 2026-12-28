@@ -18,7 +18,7 @@ public class PricingsController : ApiController
         return HandleResult(result);
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreatePricingCommand command)
     {
@@ -33,7 +33,7 @@ public class PricingsController : ApiController
         return result.IsSuccess ? Ok(result.Value) : BadRequest(result.Error);
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("{id:guid}/rules")]
     public async Task<IActionResult> SetRules(Guid id, [FromBody] List<SetPricingRuleDto> rules)
     {
@@ -42,7 +42,7 @@ public class PricingsController : ApiController
         return HandleResult(result);
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("{id:guid}/versions")]
     public async Task<IActionResult> CreateVersion(Guid id, [FromBody] CreatePricingVersionCommand command)
     {

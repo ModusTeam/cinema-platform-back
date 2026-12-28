@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Constants;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
@@ -14,7 +15,11 @@ namespace Cinema.Application.Orders.Commands.CancelOrder;
 
 public record ValidateTicketCommand(Guid TicketId) : IRequest<Result<string>>;
 
-public class ValidateTicketCommandHandler(IApplicationDbContext context, TimeProvider? timeProvider = null)
+public class ValidateTicketCommandHandler(
+    IApplicationDbContext context,
+    TimeProvider? timeProvider = null,
+    ICurrentUserService? currentUser = null,
+    ICinemaAccessService? cinemaAccess = null)
     : IRequestHandler<ValidateTicketCommand, Result<string>>
 {
     public async Task<Result<string>> Handle(ValidateTicketCommand request, CancellationToken ct)
@@ -67,6 +72,14 @@ public class ValidateTicketCommandHandler(IApplicationDbContext context, TimePro
             return Result.Failure<string>(new Error("Ticket.Invalid", "Ticket not found."));
         if (expectedOrder is not null && (ticket.OrderId.Value != expectedOrder || ticket.SessionId.Value != expectedSession))
             return Result.Failure<string>(new Error("Ticket.Invalid", "Ticket ownership changed. Retry from a fresh scope."));
+
+        // S6 #4: Manager and Controller may only validate tickets for their assigned cinema(s).
+        if (currentUser is not null && cinemaAccess is not null && !currentUser.IsInRole(Roles.Admin))
+        {
+            var cinemaId = ticket.Session?.Hall?.CinemaId;
+            if (!await cinemaAccess.CanAccessCinemaAsync(currentUser.UserId, false, cinemaId, ct))
+                return Result.Failure<string>(new Error("Auth.ForbiddenCinema", "Controller/Manager is not assigned to this cinema."));
+        }
 
         if (ticket.TicketStatus == TicketStatus.Used)
             return Result.Failure<string>(new Error("Ticket.Used", "Ticket already used!"));

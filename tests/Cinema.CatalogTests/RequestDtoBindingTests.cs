@@ -157,7 +157,7 @@ public class RequestDtoBindingTests
         app.Use((context, next) =>
         {
             context.User = new ClaimsPrincipal(new ClaimsIdentity(
-                [new Claim(ClaimTypes.NameIdentifier, "test-admin"), new Claim(ClaimTypes.Role, "Admin")], "test"));
+                [new Claim(ClaimTypes.NameIdentifier, "test-admin"), new Claim(ClaimTypes.Role, "Admin"), new Claim(ClaimTypes.Role, "User")], "test"));
             return next(context);
         });
         app.UseAuthorization();

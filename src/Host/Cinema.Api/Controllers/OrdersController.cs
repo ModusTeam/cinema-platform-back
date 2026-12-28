@@ -17,6 +17,7 @@ namespace Cinema.Api.Controllers;
 [Authorize]
 public class OrdersController : ApiController
 {
+    [Authorize(Roles = "User")]
     [HttpPost("reservations")]
     public async Task<IActionResult> Reserve([FromBody] ReserveOrderRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? requestId = null)
@@ -25,6 +26,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost("{id:guid}/checkout")]
     public async Task<IActionResult> StartCheckout(Guid id, [FromBody] StartCheckoutRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
@@ -34,6 +36,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost("{id:guid}/cancel-uncertain-debit")]
     public async Task<IActionResult> CancelUncertainDebit(Guid id,
         [FromServices] IOrderCheckoutOrchestrator checkout, CancellationToken ct)
@@ -49,6 +52,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateOrderRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
@@ -68,6 +72,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost("loyalty-discount-preview")]
     public async Task<IActionResult> PreviewLoyaltyDiscount([FromBody] LoyaltyDiscountPreviewRequest request)
     {
@@ -76,6 +81,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost("checkout-preview")]
     public async Task<IActionResult> PreviewCheckout([FromBody] CheckoutPreviewRequest request)
     {
@@ -91,6 +97,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpGet]
     public async Task<ActionResult<OrderHistoryVm>> GetMyOrders(
         [FromQuery] int? limit = null,
@@ -101,7 +108,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager,Support")]
     [HttpGet("user/{userId:guid}")]
     public async Task<IActionResult> GetOrdersByUserId(Guid userId)
     {
@@ -110,7 +117,7 @@ public class OrdersController : ApiController
     }
     
     [HttpPost("{id:guid}/cancel")]
-    [Authorize]
+    [Authorize(Roles = "Admin,Manager,Support,User")]
     public async Task<IActionResult> CancelMyOrder(Guid id)
     {
         var result = await Mediator.Send(new CancelOrderCommand(id));

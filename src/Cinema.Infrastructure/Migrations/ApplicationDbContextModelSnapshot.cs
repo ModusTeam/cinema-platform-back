@@ -1630,6 +1630,55 @@ namespace Cinema.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Cinema.Domain.Entities.StaffAuditLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<string>("DetailsJson")
+                        .HasColumnType("text")
+                        .HasColumnName("details_json");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<string>("TargetEntityId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("target_entity_id");
+
+                    b.Property<string>("TargetEntityType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("target_entity_type");
+
+                    b.HasKey("Id")
+                        .HasName("pk_staff_audit_logs");
+
+                    b.HasIndex("ActorUserId", "OccurredAtUtc")
+                        .HasDatabaseName("ix_staff_audit_logs_actor_user_id_occurred_at_utc");
+
+                    b.HasIndex("TargetEntityType", "TargetEntityId", "OccurredAtUtc")
+                        .HasDatabaseName("ix_staff_audit_logs_target_entity_type_target_entity_id_occurr");
+
+                    b.ToTable("staff_audit_logs", (string)null);
+                });
+
             modelBuilder.Entity("Cinema.Domain.Entities.Technology", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1751,6 +1800,12 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("concurrency_stamp");
 
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
                     b.Property<int>("CustomerFactsRevision")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
@@ -1779,6 +1834,12 @@ namespace Cinema.Infrastructure.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("first_name");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
 
                     b.Property<string>("LastName")
                         .HasMaxLength(100)
@@ -1846,6 +1907,29 @@ namespace Cinema.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("customer_facts_head_valid", "customer_facts_revision >= 0 AND (registered_at_utc IS NULL OR customer_facts_revision > 0) AND (dob_first_set_at_utc IS NULL OR (date_of_birth IS NOT NULL AND customer_facts_revision > 0))");
                         });
+                });
+
+            modelBuilder.Entity("Cinema.Domain.Entities.UserCinemaAssignment", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("CinemaId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cinema_id");
+
+                    b.Property<DateTime>("AssignedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("assigned_at_utc");
+
+                    b.HasKey("UserId", "CinemaId")
+                        .HasName("pk_user_cinema_assignments");
+
+                    b.HasIndex("CinemaId")
+                        .HasDatabaseName("ix_user_cinema_assignments_cinema_id");
+
+                    b.ToTable("user_cinema_assignments", (string)null);
                 });
 
             modelBuilder.Entity("MassTransit.EntityFrameworkCoreIntegration.InboxState", b =>
@@ -2603,6 +2687,18 @@ namespace Cinema.Infrastructure.Migrations
                     b.Navigation("Seat");
 
                     b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("Cinema.Domain.Entities.UserCinemaAssignment", b =>
+                {
+                    b.HasOne("Cinema.Domain.Entities.CinemaVenue", "Cinema")
+                        .WithMany()
+                        .HasForeignKey("CinemaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_user_cinema_assignments_cinemas_cinema_id");
+
+                    b.Navigation("Cinema");
                 });
 
             modelBuilder.Entity("MassTransit.EntityFrameworkCoreIntegration.OutboxMessage", b =>

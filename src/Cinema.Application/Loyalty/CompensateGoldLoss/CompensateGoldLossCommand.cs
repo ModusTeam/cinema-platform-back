@@ -17,7 +17,8 @@ public sealed record CompensateGoldLossCommand(
 
 public sealed class CompensateGoldLossCommandHandler(
     IApplicationDbContext context,
-    IAdminLoyaltyService adminLoyaltyService)
+    IAdminLoyaltyService adminLoyaltyService,
+    IStaffAuditService? auditService = null)
     : IRequestHandler<CompensateGoldLossCommand, AdminGoldCompensationDto>
 {
     public async Task<AdminGoldCompensationDto> Handle(CompensateGoldLossCommand request, CancellationToken ct)
@@ -45,7 +46,7 @@ public sealed class CompensateGoldLossCommandHandler(
         if (!hasGoldLossEvidence)
             throw new InvalidOperationException("Order has no confirmed technical GOLD loss for manual compensation.");
 
-        return await adminLoyaltyService.CompensateGoldLossAsync(
+        var result = await adminLoyaltyService.CompensateGoldLossAsync(
             request.CompensationId.Trim(),
             request.UserId,
             request.OrderId,
@@ -53,5 +54,19 @@ public sealed class CompensateGoldLossCommandHandler(
             request.Points,
             request.Reason.Trim(),
             ct);
+
+        if (auditService is not null)
+        {
+            Guid.TryParse(request.AdminId, out var actorId);
+            await auditService.RecordAsync(
+                actorId,
+                "GOLD_MANUAL_COMPENSATION",
+                "Order",
+                request.OrderId.ToString(),
+                new { request.CompensationId, request.UserId, request.Points, request.Reason, result.Balance },
+                ct);
+        }
+
+        return result;
     }
 }

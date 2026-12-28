@@ -5,6 +5,7 @@ using Cinema.Domain.Enums;
 using Cinema.Infrastructure.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Cinema.Infrastructure.Persistence;
@@ -16,19 +17,22 @@ public class ApplicationDbContextInitializer
     private readonly RoleManager<IdentityRole<Guid>> _roleManager;
     private readonly UserManager<User> _userManager;
     private readonly CustomerRegistrationService _registration;
+    private readonly IHostEnvironment? _environment;
 
     public ApplicationDbContextInitializer(
         ILogger<ApplicationDbContextInitializer> logger, 
         ApplicationDbContext context,
         UserManager<User> userManager,
         RoleManager<IdentityRole<Guid>> roleManager,
-        CustomerRegistrationService registration)
+        CustomerRegistrationService registration,
+        IHostEnvironment? environment = null)
     {
         _logger = logger;
         _context = context;
         _roleManager = roleManager;
         _userManager = userManager;
         _registration = registration;
+        _environment = environment;
     }
 
     public async Task InitialiseAsync()
@@ -62,13 +66,19 @@ public class ApplicationDbContextInitializer
 
     public async Task TrySeedAsync()
     {
-        var roles = new[] { Roles.Admin, Roles.User };
-        foreach (var role in roles)
+        foreach (var role in Roles.All)
         {
             if (!await _roleManager.RoleExistsAsync(role))
             {
                 await _roleManager.CreateAsync(new IdentityRole<Guid>(role));
             }
+        }
+
+        // S6 #23: demo/default credentials and sample data are strictly forbidden in Production.
+        if (_environment?.IsProduction() == true)
+        {
+            _logger.LogWarning("Skipping development/demo seeding in Production environment (S6 #23).");
+            return;
         }
 
         var adminEmail = "admin@cinema.com";

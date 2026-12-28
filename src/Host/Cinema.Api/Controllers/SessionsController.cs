@@ -34,7 +34,7 @@ public class SessionsController : ApiController
         return HandleResult(await Mediator.Send(new GetSessionByIdQuery(id)));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create(CreateSessionCommand command)
     {
@@ -45,7 +45,7 @@ public class SessionsController : ApiController
         return CreatedAtAction(nameof(GetById), new { id = result.Value }, result.Value);
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}/reschedule")]
     public async Task<IActionResult> Reschedule(Guid id, [FromBody] RescheduleSessionCommand command)
     {
@@ -53,7 +53,7 @@ public class SessionsController : ApiController
         return HandleResult(await Mediator.Send(command));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Cancel(Guid id)
     {

@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Constants;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
@@ -16,14 +17,19 @@ public class CancelOrderCommandHandler(
     IApplicationDbContext context,
     ICurrentUserService currentUser,
     IPaidOrderCancellation? paidCancellation = null,
-    IPostCommitDomainEventDispatcher? postCommitDispatcher = null)
+    IPostCommitDomainEventDispatcher? postCommitDispatcher = null,
+    ICinemaAccessService? cinemaAccess = null)
     : IRequestHandler<CancelOrderCommand, Result>
 {
     public async Task<Result> Handle(CancelOrderCommand request, CancellationToken ct)
     {
         var orderId = new EntityId<Order>(request.OrderId);
         Guid? currentUserId = currentUser.UserId;
-        bool isAdmin = currentUser.IsInRole("Admin");
+        bool isAdmin = currentUser.IsInRole(Roles.Admin);
+        bool isSupport = currentUser.IsInRole(Roles.Support);
+        bool isManager = currentUser.IsInRole(Roles.Manager);
+        bool isStaffPrivileged = isAdmin || isSupport;
+
         if (currentUserId is null && !isAdmin)
             return Result.Failure(new Error("Auth.Required", "User not authenticated"));
 
@@ -33,11 +39,25 @@ public class CancelOrderCommandHandler(
         if (order == null)
             return Result.Failure(new Error("Order.NotFound", "Order not found."));
 
-        if (order.UserId != currentUserId && !isAdmin)
+        bool managerCinemaAllowed = false;
+        if (!isStaffPrivileged && isManager && order.UserId != currentUserId)
+        {
+            var cinemaId = await context.Sessions.IgnoreQueryFilters()
+                .Where(s => s.Id == order.SessionId)
+                .Select(s => s.Hall!.CinemaId)
+                .SingleOrDefaultAsync(ct);
+            managerCinemaAllowed = cinemaAccess is not null
+                && await cinemaAccess.CanAccessCinemaAsync(currentUserId, false, cinemaId, ct);
+            if (!managerCinemaAllowed)
+                return Result.Failure(new Error("Auth.ForbiddenCinema", "Manager is not assigned to this order's cinema."));
+        }
+
+        bool isAuthorizedStaff = isStaffPrivileged || managerCinemaAllowed;
+        if (order.UserId != currentUserId && !isAuthorizedStaff)
             return Result.Failure(new Error("Order.NotFound", "Order not found."));
 
         if (paidCancellation is not null && order.Status is OrderStatus.Paid or OrderStatus.Cancelled)
-            return await paidCancellation.CancelAsync(request.OrderId, currentUserId, isAdmin, ct);
+            return await paidCancellation.CancelAsync(request.OrderId, currentUserId, isAuthorizedStaff, ct);
 
         if (order.GoldPaymentOutcomeUnknown)
             return Result.Failure(new Error("Order.PaymentReconciliationRequired", "Resolve the unknown payment outcome before cancellation."));
@@ -67,7 +87,7 @@ public class CancelOrderCommandHandler(
             string.IsNullOrEmpty(order.PaymentTransactionId))
             return Result.Failure(new Error("Order.InvalidState", "Paid order has no payment transaction to refund."));
 
-        if (!isAdmin)
+        if (!isAuthorizedStaff)
         {
             DateTime? sessionStart = await context.Sessions.IgnoreQueryFilters()
                 .Where(session => session.Id == order.SessionId)
@@ -84,7 +104,7 @@ public class CancelOrderCommandHandler(
         if (order.Status == OrderStatus.Paid)
             return paidCancellation is null
                 ? Result.Failure(new Error("Order.CancellationRecoveryUnavailable", "Paid cancellation requires a durable execution scope."))
-                : await paidCancellation.CancelAsync(request.OrderId, currentUserId, isAdmin, ct);
+                : await paidCancellation.CancelAsync(request.OrderId, currentUserId, isAuthorizedStaff, ct);
 
         if (order.Status == OrderStatus.Pending && context.Database.ProviderName != "Microsoft.EntityFrameworkCore.InMemory")
         {

@@ -13,7 +13,7 @@ public class CountriesController : ApiController
         return Ok(await Mediator.Send(new GetCountriesQuery(), ct));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateCountryCommand command, CancellationToken ct)
     {

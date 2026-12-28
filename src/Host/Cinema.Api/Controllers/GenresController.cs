@@ -16,21 +16,21 @@ public class GenresController : ApiController
         return Ok(await Mediator.Send(new GetGenresQuery()));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateGenreCommand command)
     {
         return HandleResult(await Mediator.Send(command));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateGenreDto dto)
     {
         return HandleResult(await Mediator.Send(new UpdateGenreCommand(id, dto.Name)));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id) 
     {

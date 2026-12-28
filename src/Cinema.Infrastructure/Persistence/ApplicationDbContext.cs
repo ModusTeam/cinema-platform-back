@@ -26,6 +26,8 @@ public partial class ApplicationDbContext(DbContextOptions<ApplicationDbContext>
     public DbSet<MovieCountry> MovieCountries { get; init; }
     public DbSet<Language> Languages { get; init; }
     public DbSet<CinemaVenue> Cinemas { get; init; }
+    public DbSet<UserCinemaAssignment> UserCinemaAssignments { get; init; }
+    public DbSet<StaffAuditLog> StaffAuditLogs { get; init; }
     public DbSet<Hall> Halls { get; init; }
     public DbSet<HallTechnology> HallTechnologies { get; init; }
     public DbSet<Technology> Technologies { get; init; }

@@ -53,6 +53,24 @@ public static class DependencyInjection
         
         services.AddControllers();
         services.AddHttpContextAccessor();
+        services.AddAuthorization(options =>
+        {
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageMovies, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageHalls, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageSchedule, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManagePricings, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.CancelSession, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.EmergencyInterruptSession, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ViewCustomerOrders, p => p.RequireRole("Admin", "Manager", "Support"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.InitiateRefund, p => p.RequireRole("Admin", "Manager", "Support"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ViewCustomerLoyalty, p => p.RequireRole("Admin", "Support"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManualPointsAdjustment, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManualGoldCompensation, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ValidateTickets, p => p.RequireRole("Admin", "Manager", "Controller"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageRoles, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.SystemConfiguration, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.OwnPurchases, p => p.RequireRole("User"));
+        });
         
         services.AddCors(options =>
         {

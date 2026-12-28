@@ -16,7 +16,7 @@ public class TicketsController : ApiController
     }
     
     [HttpPost("{id:guid}/validate")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager,Controller")]
     public async Task<IActionResult> ValidateTicket(Guid id)
     {
         var result = await Mediator.Send(new ValidateTicketCommand(id));

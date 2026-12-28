@@ -264,6 +264,8 @@ public static class ConfigureInfrastructureServices
         services.AddTransient<PriceCalculator>();
         services.AddTransient<IPriceCalculator>(sp => sp.GetRequiredService<PriceCalculator>());
         services.AddTransient<IS4PriceCalculator>(sp => sp.GetRequiredService<PriceCalculator>());
+        services.AddScoped<ICinemaAccessService, CinemaAccessService>();
+        services.AddScoped<IStaffAuditService, StaffAuditService>();
         services.AddTransient<IPasswordHasher<User>, PasswordHasher<User>>();
         services.AddTransient<ITokenService, TokenService>();
         services.AddScoped<CustomerFactsWriter>();

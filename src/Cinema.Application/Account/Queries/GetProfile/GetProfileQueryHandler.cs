@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Constants;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
@@ -22,11 +23,33 @@ public class GetProfileQueryHandler(
             return Result.Failure<UserProfileDto>(new Error("Auth.Unauthorized", "User is not authenticated."));
 
         var userId = currentUser.UserId;
-        var loyaltyProfile = await loyaltyService.GetUserLoyaltyProfileAsync(userId.Value, ct);
         var user = await userManager.FindByIdAsync(userId.Value.ToString());
 
         if (user == null)
             return Result.Failure<UserProfileDto>(new Error("User.NotFound", "User profile not found."));
+
+        // S6 #10 / T038: visiting profile as a pure service account must NOT create or query a Loyalty profile.
+        var roles = await userManager.GetRolesAsync(user);
+        if (Roles.IsPureServiceAccount(roles))
+        {
+            return Result.Success(new UserProfileDto(
+                user.Id,
+                user.Email!,
+                user.FirstName ?? string.Empty,
+                user.LastName ?? string.Empty,
+                user.DateOfBirth,
+                0,
+                "NONE",
+                0,
+                0,
+                0,
+                false,
+                "not_eligible",
+                []
+            ));
+        }
+
+        var loyaltyProfile = await loyaltyService.GetUserLoyaltyProfileAsync(userId.Value, ct);
 
         string goldReason = loyaltyProfile.GoldUpgradeStatusReason;
         if (context is not null &&

@@ -32,7 +32,7 @@ public class HallsController : ApiController
         return HandleResult(await Mediator.Send(new GetHallByIdQuery(id)));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create(CreateHallCommand command)
     {
@@ -43,7 +43,7 @@ public class HallsController : ApiController
         return CreatedAtAction(nameof(GetById), new { id = result.Value }, result.Value);
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateHallCommand command)
     {
@@ -51,7 +51,7 @@ public class HallsController : ApiController
         return HandleResult(await Mediator.Send(command));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}/technologies")]
     public async Task<IActionResult> UpdateTechnologies(Guid id, [FromBody] UpdateHallTechnologiesCommand command)
     {
@@ -59,14 +59,14 @@ public class HallsController : ApiController
         return HandleResult(await Mediator.Send(command));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id)
     {
         return HandleResult(await Mediator.Send(new DeleteHallCommand(id)));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}/layout")]
     public async Task<IActionResult> ReplaceLayout(Guid id, [FromBody] ReplaceHallLayoutRequest request,
         CancellationToken ct)

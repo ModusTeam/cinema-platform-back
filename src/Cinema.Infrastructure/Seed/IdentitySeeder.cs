@@ -4,6 +4,7 @@ using Cinema.Infrastructure.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Cinema.Infrastructure.Seed;
@@ -14,9 +15,9 @@ public static class IdentitySeeder
     {
         var roleManager = sp.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
         var userManager = sp.GetRequiredService<UserManager<User>>();
+        var environment = sp.GetService<IHostEnvironment>();
 
-        string[] roles = [Roles.User, Roles.Admin];
-        foreach (var roleName in roles)
+        foreach (var roleName in Roles.All)
         {
             if (!await roleManager.RoleExistsAsync(roleName))
             {
@@ -29,7 +30,7 @@ public static class IdentitySeeder
                 }
             }
         }
-        logger.LogInformation("Roles ensured...");
+        logger.LogInformation("All 5 S6 roles ensured...");
 
         var adminEmail = config["SeedAdmin:Email"] ?? Environment.GetEnvironmentVariable("SeedAdmin__Email") ?? Environment.GetEnvironmentVariable("SEED_ADMIN__EMAIL");
         var adminPassword = config["SeedAdmin:Password"] ?? Environment.GetEnvironmentVariable("SeedAdmin__Password") ?? Environment.GetEnvironmentVariable("SEED_ADMIN__PASSWORD");
@@ -37,6 +38,12 @@ public static class IdentitySeeder
         if (string.IsNullOrWhiteSpace(adminEmail) || string.IsNullOrWhiteSpace(adminPassword))
         {
             return;
+        }
+
+        if (environment?.IsProduction() == true &&
+            adminEmail.Trim().EndsWith("@demo.example", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Demo accounts (@demo.example) are strictly forbidden in Production (S6 #23).");
         }
 
         var adminUser = await userManager.FindByEmailAsync(adminEmail);
