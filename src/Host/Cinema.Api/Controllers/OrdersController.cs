@@ -84,7 +84,8 @@ public class OrdersController : ApiController
             request.SeatIds,
             request.UseLoyaltyPoints,
             request.ApplyGoldUpgrade,
-            request.OrderId);
+            request.OrderId,
+            request.RequestedLoyaltyPoints);
 
         var result = await Mediator.Send(query);
         return HandleResult(result);
@@ -121,4 +122,4 @@ public record CreateOrderRequest([property: JsonRequired] Guid SessionId, List<G
 public record ReserveOrderRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds);
 public record StartCheckoutRequest(string PaymentToken, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false, Guid? QuoteId = null);
 public record LoyaltyDiscountPreviewRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds);
-public record CheckoutPreviewRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false, Guid? OrderId = null);
+public record CheckoutPreviewRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false, Guid? OrderId = null, int? RequestedLoyaltyPoints = null);

@@ -54,6 +54,7 @@ public abstract class ApiController : ControllerBase
             "Country.DuplicateCode" => StatusCodes.Status409Conflict,
             "Language.DuplicateCode" => StatusCodes.Status409Conflict,
             "Cinema.Duplicate" => StatusCodes.Status409Conflict,
+            "Pricing.Conflict" => StatusCodes.Status409Conflict,
             "Seat.AlreadyLocked" => StatusCodes.Status409Conflict,
             "Ticket.Expired" => StatusCodes.Status409Conflict,
             "User.DateOfBirthAlreadySet" => StatusCodes.Status409Conflict,
@@ -103,6 +104,7 @@ public abstract class ApiController : ControllerBase
             "Country.DuplicateCode" => "Conflict",
             "Language.DuplicateCode" => "Conflict",
             "Cinema.Duplicate" => "Conflict",
+            "Pricing.Conflict" => "Conflict",
             "Seat.AlreadyLocked" => "Conflict",
             "User.DateOfBirthAlreadySet" => "Conflict",
             _ => "Bad Request"

@@ -609,6 +609,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("policy_version");
 
+                    b.Property<int?>("RequestedLoyaltyPoints")
+                        .HasColumnType("integer")
+                        .HasColumnName("requested_loyalty_points");
+
                     b.PrimitiveCollection<List<Guid>>("SeatIds")
                         .IsRequired()
                         .HasColumnType("uuid[]")
@@ -1031,11 +1035,54 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<decimal>("Format3DSurcharge")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("format3d_surcharge");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("name");
+
+                    b.Property<Guid?>("ParentPricingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("parent_pricing_id");
+
+                    b.Property<decimal>("PremiereSurcharge")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("premiere_surcharge");
+
+                    b.Property<decimal>("SpecialEventSurcharge")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("special_event_surcharge");
+
+                    b.Property<int>("Version")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("version");
 
                     b.HasKey("Id")
                         .HasName("pk_pricings");
@@ -1617,6 +1664,21 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<decimal?>("BasePriceSnapshot")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("base_price_snapshot");
+
+                    b.Property<decimal?>("EventSurchargeSnapshot")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("event_surcharge_snapshot");
+
+                    b.Property<decimal?>("FormatSurchargeSnapshot")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("format_surcharge_snapshot");
+
                     b.Property<bool>("IsGoldUpgraded")
                         .HasColumnType("boolean")
                         .HasColumnName("is_gold_upgraded");
@@ -1630,6 +1692,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("price_snapshot");
 
+                    b.Property<int?>("PricingVersionSnapshot")
+                        .HasColumnType("integer")
+                        .HasColumnName("pricing_version_snapshot");
+
                     b.Property<string>("SeatClassSnapshot")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -1642,6 +1708,11 @@ namespace Cinema.Infrastructure.Migrations
                     b.Property<Guid>("SessionId")
                         .HasColumnType("uuid")
                         .HasColumnName("session_id");
+
+                    b.Property<decimal?>("StandardPriceSnapshot")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("standard_price_snapshot");
 
                     b.Property<int>("TicketStatus")
                         .HasColumnType("integer")

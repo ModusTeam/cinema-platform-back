@@ -9,7 +9,8 @@ public record CalculateCheckoutPreviewQuery(
     List<Guid> SeatIds,
     bool UseLoyaltyPoints,
     bool ApplyGoldUpgrade,
-    Guid? OrderId = null) : IRequest<Result<CheckoutPreviewDto>>;
+    Guid? OrderId = null,
+    int? RequestedLoyaltyPoints = null) : IRequest<Result<CheckoutPreviewDto>>;
 
 public record CheckoutPreviewDto(
     string Currency,

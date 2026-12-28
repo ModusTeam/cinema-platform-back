@@ -18,6 +18,13 @@ public class Ticket
     public EntityId<Seat> SeatId { get; private set; }
     public Seat? Seat { get; private set; }
     public string? SeatClassSnapshot { get; private set; }
+
+    // S4 tariff breakdown snapshots frozen at reservation time (D3 nullable for legacy tickets).
+    public decimal? BasePriceSnapshot { get; private set; }
+    public decimal? FormatSurchargeSnapshot { get; private set; }
+    public decimal? EventSurchargeSnapshot { get; private set; }
+    public decimal? StandardPriceSnapshot { get; private set; }
+    public int? PricingVersionSnapshot { get; private set; }
     
     private Ticket(EntityId<Ticket> id,
         decimal priceSnapshot,
@@ -112,5 +119,21 @@ public class Ticket
 
         PriceSnapshot = standardPrice;
         IsGoldUpgraded = true;
+    }
+
+    public void SetPricingBreakdown(
+        decimal basePrice,
+        decimal formatSurcharge,
+        decimal eventSurcharge,
+        decimal? standardPrice,
+        int pricingVersion)
+    {
+        BasePriceSnapshot = decimal.Round(basePrice, 2, MidpointRounding.AwayFromZero);
+        FormatSurchargeSnapshot = decimal.Round(formatSurcharge, 2, MidpointRounding.AwayFromZero);
+        EventSurchargeSnapshot = decimal.Round(eventSurcharge, 2, MidpointRounding.AwayFromZero);
+        StandardPriceSnapshot = standardPrice.HasValue
+            ? decimal.Round(standardPrice.Value, 2, MidpointRounding.AwayFromZero)
+            : null;
+        PricingVersionSnapshot = pricingVersion;
     }
 }

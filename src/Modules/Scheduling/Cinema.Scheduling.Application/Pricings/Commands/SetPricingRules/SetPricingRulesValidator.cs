@@ -11,7 +11,9 @@ public class SetPricingRulesValidator : AbstractValidator<SetPricingRulesCommand
         {
             rule.RuleFor(r => r.Price).GreaterThan(0);
             rule.RuleFor(r => r.SeatTypeId).NotEmpty();
-            rule.RuleFor(r => r.DayOfWeek).IsInEnum();
+            rule.RuleFor(r => r.DayOfWeek).IsInEnum().When(r => r.DayOfWeek.HasValue);
+            rule.RuleFor(r => r).Must(r => r.StartTime.HasValue == r.EndTime.HasValue)
+                .WithMessage("StartTime and EndTime must be specified together or both omitted.");
         });
     }
 }

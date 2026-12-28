@@ -3,6 +3,7 @@ using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
+using Cinema.Domain.Exceptions;
 using Cinema.Domain.Shared;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -52,7 +53,12 @@ public class OrderReservationService(
                  
                 if (areSeatsSold) return Result.Failure<Guid>(new Error("Order.SeatsSold", "Seats already sold."));
                  
-                var session = await context.Sessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == new EntityId<Session>(sessionId), ct);
+                var session = await context.Sessions
+                    .Include(s => s.FormatTechnology)
+                    .Include(s => s.Hall)
+                    .ThenInclude(h => h!.Cinema)
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.Id == new EntityId<Session>(sessionId), ct);
                 if (session == null) return Result.Failure<Guid>(new Error("Session.NotFound", "Session not found"));
                 if (session.StartTime <= DateTime.UtcNow ||
                     session.Status is SessionStatus.Cancelled or SessionStatus.Ended or SessionStatus.SoldOut)
@@ -62,23 +68,79 @@ public class OrderReservationService(
 
                 var pricing = await context.Pricings.Include(p => p.PricingItems).AsNoTracking().FirstOrDefaultAsync(p => p.Id == session.PricingId, ct);
                 if (pricing == null) return Result.Failure<Guid>(new Error("Pricing.NotFound", "Pricing not found"));
-                
-                var prices = new Dictionary<EntityId<Seat>, decimal>();
-                foreach (var seat in seats)
-                {
-                    prices.Add(seat.Id, priceCalculator.CalculatePrice(pricing, seat.SeatTypeId, session.StartTime));
-                }
-                
+
                 var seatTypeIds = seats.Select(s => s.SeatTypeId).Distinct().ToList();
                 var seatTypeNames = await context.SeatTypes.AsNoTracking()
                     .Where(st => seatTypeIds.Contains(st.Id))
                     .ToDictionaryAsync(st => st.Id, st => st.Name, ct);
 
+                var standardSeatType = await context.SeatTypes.AsNoTracking()
+                    .FirstOrDefaultAsync(st => st.Name.ToUpper() == "STANDARD", ct);
+
+                var prices = new Dictionary<EntityId<Seat>, decimal>();
+                var breakdowns = new Dictionary<EntityId<Seat>, TicketPriceBreakdown>();
+                decimal? standardPriceSnapshot = null;
+
+                try
+                {
+                    if (priceCalculator is IS4PriceCalculator s4)
+                    {
+                        var formatName = session.FormatTechnology?.Name;
+                        var timeZone = session.Hall?.Cinema?.TimeZone;
+                        foreach (var seat in seats)
+                        {
+                            var b = s4.CalculateTicketPrice(pricing, seat.SeatTypeId, session.StartTime, formatName, session.EventType, timeZone);
+                            breakdowns.Add(seat.Id, b);
+                            prices.Add(seat.Id, b.TotalPrice);
+                        }
+
+                        if (standardSeatType is not null)
+                        {
+                            try
+                            {
+                                standardPriceSnapshot = s4.CalculateTicketPrice(
+                                    pricing, standardSeatType.Id, session.StartTime, formatName, session.EventType, timeZone).TotalPrice;
+                            }
+                            catch (PriceNotConfiguredException)
+                            {
+                                standardPriceSnapshot = null;
+                            }
+                            catch (PricingConflictException)
+                            {
+                                return Result.Failure<Guid>(new Error("Pricing.Conflict", "Conflicting Standard tariff rules."));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        foreach (var seat in seats)
+                        {
+                            var p = priceCalculator.CalculatePrice(pricing, seat.SeatTypeId, session.StartTime);
+                            breakdowns.Add(seat.Id, new TicketPriceBreakdown(p, 0m, 0m, p, pricing.Version));
+                            prices.Add(seat.Id, p);
+                        }
+                    }
+                }
+                catch (PricingConflictException ex)
+                {
+                    return Result.Failure<Guid>(new Error("Pricing.Conflict", ex.Message));
+                }
+                catch (PriceNotConfiguredException ex)
+                {
+                    return Result.Failure<Guid>(new Error("Pricing.NotConfigured", ex.Message));
+                }
+
                 Order order = Order.CreateWithoutTickets(userId, session, seats, prices);
-                List<Ticket> tickets = seats.Select(seat => Ticket.Reserve(
-                    EntityId<Ticket>.New(), prices[seat.Id],
-                    order.Id, session.Id, seat.Id,
-                    seatTypeNames.GetValueOrDefault(seat.SeatTypeId))).ToList();
+                List<Ticket> tickets = seats.Select(seat =>
+                {
+                    var ticket = Ticket.Reserve(
+                        EntityId<Ticket>.New(), prices[seat.Id],
+                        order.Id, session.Id, seat.Id,
+                        seatTypeNames.GetValueOrDefault(seat.SeatTypeId));
+                    var b = breakdowns[seat.Id];
+                    ticket.SetPricingBreakdown(b.BasePrice, b.FormatSurcharge, b.EventSurcharge, standardPriceSnapshot, b.PricingVersion);
+                    return ticket;
+                }).ToList();
                 context.Orders.Add(order);
                 context.Tickets.AddRange(tickets);
                 await context.SaveChangesAsync(ct);

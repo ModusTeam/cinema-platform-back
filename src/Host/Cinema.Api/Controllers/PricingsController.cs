@@ -1,4 +1,5 @@
 using Cinema.Application.Pricings.Commands.CreatePricing;
+using Cinema.Application.Pricings.Commands.CreatePricingVersion;
 using Cinema.Application.Pricings.Commands.SetPricingRules;
 using Cinema.Application.Pricings.Dtos;
 using Cinema.Application.Pricings.Queries;
@@ -39,5 +40,13 @@ public class PricingsController : ApiController
         var command = new SetPricingRulesCommand(id, rules);
         var result = await Mediator.Send(command);
         return HandleResult(result);
+    }
+
+    [Authorize(Roles = "Admin")]
+    [HttpPost("{id:guid}/versions")]
+    public async Task<IActionResult> CreateVersion(Guid id, [FromBody] CreatePricingVersionCommand command)
+    {
+        var normalized = command with { SourcePricingId = id };
+        return HandleResult(await Mediator.Send(normalized));
     }
 }

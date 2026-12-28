@@ -15,6 +15,7 @@ public sealed class CheckoutQuote
     public List<Guid> SeatIds { get; private set; } = [];
     public bool ApplyGoldUpgrade { get; private set; }
     public bool UseLoyaltyPoints { get; private set; }
+    public int? RequestedLoyaltyPoints { get; private set; }
     public string PolicyVersion { get; private set; } = CurrentPolicyVersion;
     public string Currency { get; private set; } = "UAH";
     public decimal OriginalAmount { get; private set; }
@@ -45,7 +46,8 @@ public sealed class CheckoutQuote
         decimal finalAmountToPay,
         bool canCheckout,
         DateTime expiresAtUtc,
-        string policyVersion = CurrentPolicyVersion)
+        string policyVersion = CurrentPolicyVersion,
+        int? requestedLoyaltyPoints = null)
     {
         return new CheckoutQuote
         {
@@ -56,6 +58,7 @@ public sealed class CheckoutQuote
             SeatIds = seatIds.Distinct().Order().ToList(),
             ApplyGoldUpgrade = applyGoldUpgrade,
             UseLoyaltyPoints = useLoyaltyPoints,
+            RequestedLoyaltyPoints = requestedLoyaltyPoints,
             PolicyVersion = policyVersion,
             Currency = currency,
             OriginalAmount = originalAmount,

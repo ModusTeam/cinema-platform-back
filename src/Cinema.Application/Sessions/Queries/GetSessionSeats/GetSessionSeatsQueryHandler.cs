@@ -3,6 +3,7 @@ using Cinema.Application.Sessions.Queries.GetSessionSeats;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
+using Cinema.Domain.Exceptions;
 using Cinema.Domain.Shared;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +25,9 @@ public class GetSessionSeatsQueryHandler(
         var session = await context.Sessions
             .AsNoTracking()
             .Include(s => s.Movie)
+            .Include(s => s.FormatTechnology)
             .Include(s => s.Hall)
+            .ThenInclude(h => h!.Cinema)
             .AsSplitQuery()
             .FirstOrDefaultAsync(s => s.Id == sessionId, ct);
 
@@ -86,7 +89,22 @@ public class GetSessionSeatsQueryHandler(
         {
             if (!priceCache.TryGetValue(seat.SeatTypeId, out var price))
             {
-                price = priceCalculator.CalculatePrice(pricing, seat.SeatTypeId, session.StartTime);
+                try
+                {
+                    price = priceCalculator is IS4PriceCalculator s4
+                        ? s4.CalculateTicketPrice(
+                            pricing, seat.SeatTypeId, session.StartTime,
+                            session.FormatTechnology?.Name, session.EventType, session.Hall?.Cinema?.TimeZone).TotalPrice
+                        : priceCalculator.CalculatePrice(pricing, seat.SeatTypeId, session.StartTime);
+                }
+                catch (PricingConflictException ex)
+                {
+                    return Result.Failure<SessionSeatsVm>(new Error("Pricing.Conflict", ex.Message));
+                }
+                catch (PriceNotConfiguredException ex)
+                {
+                    return Result.Failure<SessionSeatsVm>(new Error("Pricing.NotConfigured", ex.Message));
+                }
                 priceCache[seat.SeatTypeId] = price;
             }
 

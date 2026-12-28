@@ -226,6 +226,9 @@ public class OrderCheckoutOrchestrator(
             var sessionWithPricing = await context.Sessions
                 .Include(s => s.Pricing)
                 .ThenInclude(p => p!.PricingItems)
+                .Include(s => s.FormatTechnology)
+                .Include(s => s.Hall)
+                .ThenInclude(h => h!.Cinema)
                 .FirstOrDefaultAsync(s => s.Id == new EntityId<Session>(trustedSessionId), ct);
 
             if (sessionWithPricing is null)
@@ -242,7 +245,7 @@ public class OrderCheckoutOrchestrator(
                     sessionWithPricing,
                     tickets
                         .Where(t => !t.IsGoldUpgraded)
-                        .Select(t => new GoldUpgradeTicketPrice(t.SeatId.Value, t.PriceSnapshot))
+                        .Select(t => new GoldUpgradeTicketPrice(t.SeatId.Value, t.PriceSnapshot, t.StandardPriceSnapshot))
                         .ToList(),
                     ct);
 
@@ -264,9 +267,11 @@ public class OrderCheckoutOrchestrator(
             }
 
 
+            // S4 #18-19: highest price difference with deterministic SeatId tie-break.
             Ticket? ticketToUpgrade = tickets
                 .Where(t => !t.IsGoldUpgraded)
                 .OrderByDescending(t => t.PriceSnapshot)
+                .ThenBy(t => t.SeatId.Value)
                 .FirstOrDefault();
 
             if (ticketToUpgrade is null)
@@ -551,18 +556,26 @@ public class OrderCheckoutOrchestrator(
         var session = await context.Sessions
             .Include(s => s.Pricing)
             .ThenInclude(p => p!.PricingItems)
+            .Include(s => s.FormatTechnology)
+            .Include(s => s.Hall)
+            .ThenInclude(h => h!.Cinema)
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == order.SessionId, ct);
         if (session is null)
             return Result.Failure<VerifiedQuotePricing>(new Error("Session.NotFound", "Session not found."));
 
-        var evaluated = await EvaluateFreshQuoteAsync(userId, order, tickets, session, applyGoldUpgrade, useLoyaltyPoints, ct);
+        var quote = await context.CheckoutQuotes.AsNoTracking()
+            .SingleOrDefaultAsync(q => q.Id == quoteId && q.UserId == userId, ct);
+
+        int? requestedPointsFromQuote = quote is not null && useLoyaltyPoints && quote.UseLoyaltyPoints
+            ? quote.RequestedLoyaltyPoints
+            : null;
+
+        var evaluated = await EvaluateFreshQuoteAsync(userId, order, tickets, session, applyGoldUpgrade, useLoyaltyPoints, ct, requestedPointsFromQuote);
         if (evaluated.IsFailure)
             return Result.Failure<VerifiedQuotePricing>(evaluated.Error);
 
         var (freshQuote, freshPreview, goldQuote) = evaluated.Value;
-        var quote = await context.CheckoutQuotes.AsNoTracking()
-            .SingleOrDefaultAsync(q => q.Id == quoteId && q.UserId == userId, ct);
 
         var canonicalSeats = tickets.Select(t => t.SeatId.Value).Order().ToList();
         var matches = quote is not null
@@ -603,6 +616,9 @@ public class OrderCheckoutOrchestrator(
         var session = await context.Sessions
             .Include(s => s.Pricing)
             .ThenInclude(p => p!.PricingItems)
+            .Include(s => s.FormatTechnology)
+            .Include(s => s.Hall)
+            .ThenInclude(h => h!.Cinema)
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == order.SessionId, ct);
         if (session is null) return null;
@@ -623,7 +639,8 @@ public class OrderCheckoutOrchestrator(
         Session session,
         bool applyGoldUpgrade,
         bool useLoyaltyPoints,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? requestedLoyaltyPoints = null)
     {
         var originalAmount = tickets.Sum(t => t.PriceSnapshot);
         var ticketPrices = tickets.ToDictionary(t => t.SeatId.Value, t => t.PriceSnapshot);
@@ -668,7 +685,7 @@ public class OrderCheckoutOrchestrator(
             {
                 var goldResult = await goldUpgradePricingService.CalculateAsync(
                     session,
-                    tickets.Select(t => new GoldUpgradeTicketPrice(t.SeatId.Value, t.PriceSnapshot)).ToList(),
+                    tickets.Select(t => new GoldUpgradeTicketPrice(t.SeatId.Value, t.PriceSnapshot, t.StandardPriceSnapshot)).ToList(),
                     ct);
                 if (goldResult.IsFailure)
                     return Result.Failure<(CheckoutQuote, CheckoutPreviewDto, GoldUpgradePricingQuote?)>(goldResult.Error);
@@ -711,8 +728,8 @@ public class OrderCheckoutOrchestrator(
         {
             try
             {
-                var (isAllowed, points, amountToPay) = await loyaltyService.CalculateDiscountAsync(userId, amountAfterGold, ct);
-                if (!isAllowed || points <= 0)
+                var (isAllowed, maxPoints, maxAmountToPay) = await loyaltyService.CalculateDiscountAsync(userId, amountAfterGold, ct);
+                if (!isAllowed || maxPoints <= 0)
                 {
                     const string reason = "Not enough loyalty points to apply a discount.";
                     warnings.Add(reason);
@@ -720,10 +737,28 @@ public class OrderCheckoutOrchestrator(
                         true, false, false, 0, 0m, amountAfterGold,
                         CheckoutPreviewReasonCodes.LoyaltyPointsInsufficientBalance, reason);
                 }
+                else if (requestedLoyaltyPoints.HasValue)
+                {
+                    var minPoints = _policy.MinimumLoyaltyPointsToRedeem;
+                    if (requestedLoyaltyPoints.Value < minPoints || requestedLoyaltyPoints.Value > maxPoints)
+                    {
+                        var reason = $"Selected points ({requestedLoyaltyPoints.Value}) must be between {minPoints} and {maxPoints}.";
+                        warnings.Add(reason);
+                        pointsPreview = new CheckoutLoyaltyPointsPreviewDto(
+                            true, false, false, 0, 0m, amountAfterGold,
+                            CheckoutPreviewReasonCodes.LoyaltyPointsInsufficientBalance, reason);
+                    }
+                    else
+                    {
+                        var chosen = requestedLoyaltyPoints.Value;
+                        pointsPreview = new CheckoutLoyaltyPointsPreviewDto(
+                            true, true, true, chosen, chosen, amountAfterGold - chosen, null, null);
+                    }
+                }
                 else
                 {
                     pointsPreview = new CheckoutLoyaltyPointsPreviewDto(
-                        true, true, true, points, points, amountToPay, null, null);
+                        true, true, true, maxPoints, maxPoints, maxAmountToPay, null, null);
                 }
             }
             catch (Exception ex)

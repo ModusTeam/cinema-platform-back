@@ -261,7 +261,9 @@ public static class ConfigureInfrastructureServices
         services.AddSingleton<IPaymentProviderAdapter>(sp => sp.GetRequiredService<MockPaymentProvider>());
         services.AddSingleton<IRefundProvider>(sp => sp.GetRequiredService<MockPaymentProvider>());
         services.AddSingleton<ISeatTypeProvider, SeatTypeProvider>();
-        services.AddTransient<IPriceCalculator, PriceCalculator>();
+        services.AddTransient<PriceCalculator>();
+        services.AddTransient<IPriceCalculator>(sp => sp.GetRequiredService<PriceCalculator>());
+        services.AddTransient<IS4PriceCalculator>(sp => sp.GetRequiredService<PriceCalculator>());
         services.AddTransient<IPasswordHasher<User>, PasswordHasher<User>>();
         services.AddTransient<ITokenService, TokenService>();
         services.AddScoped<CustomerFactsWriter>();

@@ -22,6 +22,20 @@ public class TicketConfiguration : IEntityTypeConfiguration<Ticket>
         builder.Property(x => x.SeatClassSnapshot)
             .HasMaxLength(100);
 
+        builder.Property(x => x.BasePriceSnapshot)
+            .HasPrecision(18, 2);
+
+        builder.Property(x => x.FormatSurchargeSnapshot)
+            .HasPrecision(18, 2);
+
+        builder.Property(x => x.EventSurchargeSnapshot)
+            .HasPrecision(18, 2);
+
+        builder.Property(x => x.StandardPriceSnapshot)
+            .HasPrecision(18, 2);
+
+        builder.Property(x => x.PricingVersionSnapshot);
+
         builder.Property(x => x.TicketStatus)
             .HasConversion<int>();
 
