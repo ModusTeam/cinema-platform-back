@@ -19,17 +19,90 @@ public enum MockPaymentBehavior
     TimeoutAfterDecline,
     ProviderUnavailable,
     RefundPending,
-    RefundTimeoutAfterSuccess
+    RefundTimeoutAfterSuccess,
+    DuplicateWebhook,
+    ManualReview
 }
 
+public static class MockPaymentDeclineCodes
+{
+    public const string InsufficientFunds = "INSUFFICIENT_FUNDS";
+    public const string CardDeclined = "CARD_DECLINED";
+    public const string CardExpired = "CARD_EXPIRED";
+    public const string LimitExceeded = "LIMIT_EXCEEDED";
+    public const string AuthenticationFailed = "AUTHENTICATION_FAILED";
+    public const string PaymentCancelled = "PAYMENT_CANCELLED";
+    public const string PaymentRejected = "PAYMENT_REJECTED";
+
+    public static readonly IReadOnlyList<string> All =
+    [
+        InsufficientFunds,
+        CardDeclined,
+        CardExpired,
+        LimitExceeded,
+        AuthenticationFailed,
+        PaymentCancelled,
+        PaymentRejected
+    ];
+}
+
+public sealed record MockScenarioConfig(
+    MockPaymentBehavior Behavior,
+    string? DeclineReasonCode = null,
+    string? OrderReference = null,
+    string? SyntheticMethodLabel = null,
+    string? ReturnUrl = null);
+
+public sealed record MockPaymentRecordView(
+    Guid AttemptId,
+    string IdempotencyKey,
+    string ProviderPaymentId,
+    decimal Amount,
+    string Currency,
+    PaymentProviderStatus Status,
+    MockPaymentBehavior Behavior,
+    string? ActionUrl,
+    string? ErrorCode,
+    string? ErrorMessage,
+    string? OrderReference,
+    string SyntheticMethodLabel,
+    string? ReturnUrl,
+    DateTime OccurredAtUtc);
+
+public sealed record MockRefundRecordView(
+    Guid OperationId,
+    string RefundIdempotencyKey,
+    string ProviderPaymentId,
+    string ProviderRefundId,
+    decimal Amount,
+    string Currency,
+    PaymentProviderStatus Status,
+    MockPaymentBehavior Behavior,
+    string? ErrorCode,
+    string? ErrorMessage,
+    DateTime OccurredAtUtc);
+
+public sealed record MockSimulatorSnapshot(
+    bool GlobalOutage,
+    IReadOnlyList<MockPaymentRecordView> Payments,
+    IReadOnlyList<MockRefundRecordView> Refunds,
+    IReadOnlyDictionary<string, MockScenarioConfig> PreparedScenarios);
+
+public sealed record MockSignedWebhookPackage(
+    string RawBody,
+    string Signature,
+    NormalizedPaymentWebhookEvent Event);
+
 /// <summary>
-/// Persistent mock payment provider for Development, Test, and Demo environments (D2 / T012).
-/// Persists charges, refunds, and scripted fault behaviors across process restarts.
+/// Controlled deterministic mock payment simulator for Development, Test, and Demo environments (D2 / T012 / S8 / T040).
+/// Persists charges, refunds, and scripted scenarios across process restarts.
+/// Checkout API payment tokens NEVER select payment outcomes (S8 #11); scenarios are bound strictly via simulator controls.
 /// Never logs payment tokens or secrets.
 /// </summary>
 public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvider
 {
     public const string SignatureHeader = "X-Payment-Signature";
+    public const string DefaultSyntheticMethodLabel = "Demo Card •••• 0000 (Synthetic)";
 
     private readonly string _statePath;
     private readonly string _webhookSecret;
@@ -58,13 +131,35 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
         _logger = logger;
     }
 
-    public async Task ConfigureBehaviorAsync(string idempotencyKey, MockPaymentBehavior behavior, CancellationToken ct = default)
+    public Task ConfigureBehaviorAsync(string idempotencyKey, MockPaymentBehavior behavior, CancellationToken ct = default)
+        => PrepareScenarioAsync(idempotencyKey, new MockScenarioConfig(behavior), ct);
+
+    public async Task PrepareScenarioAsync(string targetKey, MockScenarioConfig scenario, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(targetKey))
+            throw new ArgumentException("Scenario target key is required.", nameof(targetKey));
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var state = LoadStateUnsafe();
+            state.Behaviors[targetKey] = scenario.Behavior;
+            state.Scenarios[targetKey] = scenario;
+            SaveStateUnsafe(state);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task QueueNextPaymentScenarioAsync(MockScenarioConfig scenario, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct);
         try
         {
             var state = LoadStateUnsafe();
-            state.Behaviors[idempotencyKey] = behavior;
+            state.QueuedPaymentScenarios.Add(scenario);
             SaveStateUnsafe(state);
         }
         finally
@@ -88,22 +183,128 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
         }
     }
 
-    public async Task CompleteActionAsync(string idempotencyKey, bool approved, CancellationToken ct = default)
+    public Task CompleteActionAsync(string idempotencyKey, bool approved, CancellationToken ct = default)
+        => ResolvePaymentAsync(
+            idempotencyKey,
+            approved,
+            approved ? null : MockPaymentDeclineCodes.AuthenticationFailed,
+            ct);
+
+    public async Task<MockPaymentRecordView?> ResolvePaymentAsync(
+        string idOrKey,
+        bool approved,
+        string? declineReasonCode = null,
+        CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct);
         try
         {
             var state = LoadStateUnsafe();
-            if (state.Payments.TryGetValue(idempotencyKey, out var payment) &&
-                payment.Status is PaymentProviderStatus.Pending or PaymentProviderStatus.RequiresAction)
+            var payment = FindPaymentUnsafe(state, idOrKey);
+            if (payment is null) return null;
+
+            // Terminal decisions are idempotent: refreshing or re-posting never flips an already-settled outcome.
+            if (payment.Status is PaymentProviderStatus.Pending or PaymentProviderStatus.RequiresAction or PaymentProviderStatus.Unknown)
             {
+                var normalizedDecline = NormalizeDeclineCode(declineReasonCode, MockPaymentDeclineCodes.AuthenticationFailed);
                 payment.Status = approved ? PaymentProviderStatus.Succeeded : PaymentProviderStatus.Declined;
                 payment.ActionUrl = null;
-                payment.ErrorCode = approved ? null : "action_declined";
-                payment.ErrorMessage = approved ? null : "Customer declined 3DS/action verification.";
+                payment.ErrorCode = approved ? null : normalizedDecline;
+                payment.ErrorMessage = approved ? null : FormatDeclineMessage(normalizedDecline);
                 payment.OccurredAtUtc = DateTime.UtcNow;
                 SaveStateUnsafe(state);
             }
+
+            return ToPaymentView(payment);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<MockPaymentRecordView?> GetPaymentViewAsync(string idOrKey, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var state = LoadStateUnsafe();
+            var payment = FindPaymentUnsafe(state, idOrKey);
+            return payment is null ? null : ToPaymentView(payment);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<MockSimulatorSnapshot> ListSnapshotAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var state = LoadStateUnsafe();
+            var scenarios = new Dictionary<string, MockScenarioConfig>(state.Scenarios, StringComparer.Ordinal);
+            foreach (var (key, behavior) in state.Behaviors)
+            {
+                if (!scenarios.ContainsKey(key))
+                    scenarios[key] = new MockScenarioConfig(behavior);
+            }
+
+            return new MockSimulatorSnapshot(
+                state.GlobalOutage,
+                state.Payments.Values.OrderBy(p => p.OccurredAtUtc).Select(ToPaymentView).ToList(),
+                state.Refunds.Values.OrderBy(r => r.OccurredAtUtc).Select(ToRefundView).ToList(),
+                scenarios);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<MockSignedWebhookPackage?> BuildSignedWebhookAsync(
+        string idOrKey,
+        string? eventId = null,
+        CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var state = LoadStateUnsafe();
+            var payment = FindPaymentUnsafe(state, idOrKey);
+            if (payment is not null)
+            {
+                var evt = new NormalizedPaymentWebhookEvent(
+                    EventId: string.IsNullOrWhiteSpace(eventId) ? $"evt_{payment.ProviderPaymentId}" : eventId,
+                    OperationType: PaymentWebhookOperationType.Payment,
+                    IdempotencyKey: payment.IdempotencyKey,
+                    ProviderReference: payment.ProviderPaymentId,
+                    Status: payment.Status,
+                    Amount: payment.Amount,
+                    Currency: payment.Currency,
+                    OccurredAtUtc: payment.OccurredAtUtc);
+                var body = JsonSerializer.Serialize(evt, JsonOptions);
+                return new MockSignedWebhookPackage(body, SignWebhook(body), evt);
+            }
+
+            var refund = FindRefundUnsafe(state, idOrKey);
+            if (refund is not null)
+            {
+                var evt = new NormalizedPaymentWebhookEvent(
+                    EventId: string.IsNullOrWhiteSpace(eventId) ? $"evt_{refund.ProviderRefundId}" : eventId,
+                    OperationType: PaymentWebhookOperationType.Refund,
+                    IdempotencyKey: refund.RefundIdempotencyKey,
+                    ProviderReference: refund.ProviderRefundId,
+                    Status: refund.Status,
+                    Amount: refund.Amount,
+                    Currency: refund.Currency,
+                    OccurredAtUtc: refund.OccurredAtUtc);
+                var body = JsonSerializer.Serialize(evt, JsonOptions);
+                return new MockSignedWebhookPackage(body, SignWebhook(body), evt);
+            }
+
+            return null;
         }
         finally
         {
@@ -161,7 +362,8 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                 return ToPaymentResult(existing);
             }
 
-            var behavior = ResolveBehavior(state, request.IdempotencyKey, request.PaymentToken);
+            var scenario = ResolveScenarioUnsafe(state, request.IdempotencyKey, request.AttemptId);
+            var behavior = scenario.Behavior;
             if (behavior == MockPaymentBehavior.ProviderUnavailable)
             {
                 return new PaymentProviderResult(
@@ -177,8 +379,17 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                 MockPaymentBehavior.Decline or MockPaymentBehavior.TimeoutAfterDecline => PaymentProviderStatus.Declined,
                 MockPaymentBehavior.Pending or MockPaymentBehavior.DelayedSuccess => PaymentProviderStatus.Pending,
                 MockPaymentBehavior.RequiresAction => PaymentProviderStatus.RequiresAction,
+                MockPaymentBehavior.ManualReview => PaymentProviderStatus.Unknown,
                 _ => PaymentProviderStatus.Succeeded
             };
+
+            string? declineCode = status == PaymentProviderStatus.Declined
+                ? NormalizeDeclineCode(scenario.DeclineReasonCode, MockPaymentDeclineCodes.CardDeclined)
+                : status == PaymentProviderStatus.Unknown ? "manual_review_required" : null;
+
+            string? errorMessage = status == PaymentProviderStatus.Declined
+                ? FormatDeclineMessage(declineCode!)
+                : status == PaymentProviderStatus.Unknown ? "Payment requires manual reconciliation." : null;
 
             var record = new StoredPayment
             {
@@ -190,10 +401,15 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                 Status = status,
                 Behavior = behavior,
                 ActionUrl = status == PaymentProviderStatus.RequiresAction
-                    ? $"/mock-payments/action/{providerId}"
+                    ? $"/demo/payments/{providerId}"
                     : null,
-                ErrorCode = status == PaymentProviderStatus.Declined ? "card_declined" : null,
-                ErrorMessage = status == PaymentProviderStatus.Declined ? "Insufficient funds" : null,
+                ErrorCode = declineCode,
+                ErrorMessage = errorMessage,
+                OrderReference = scenario.OrderReference ?? request.AttemptId.ToString("D"),
+                SyntheticMethodLabel = string.IsNullOrWhiteSpace(scenario.SyntheticMethodLabel)
+                    ? DefaultSyntheticMethodLabel
+                    : scenario.SyntheticMethodLabel,
+                ReturnUrl = scenario.ReturnUrl ?? request.ReturnUrl,
                 OccurredAtUtc = now
             };
 
@@ -528,21 +744,72 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
             _ => RefundOutcomeKind.Unknown
         }, result.ProviderRefundId, result.ErrorCode, result.OccurredAtUtc);
 
-    private static MockPaymentBehavior ResolveBehavior(MockState state, string idempotencyKey, string token)
+    // S8 #11: Payment outcome is NEVER controlled by the client checkout paymentToken.
+    // Scenarios are bound strictly via isolated simulator control commands.
+    private static MockScenarioConfig ResolveScenarioUnsafe(MockState state, string idempotencyKey, Guid attemptId)
     {
-        if (state.Behaviors.TryGetValue(idempotencyKey, out var scripted))
-            return scripted;
-        return token switch
+        if (state.Scenarios.TryGetValue(idempotencyKey, out var exactScenario))
+            return exactScenario;
+        if (state.Behaviors.TryGetValue(idempotencyKey, out var exactBehavior))
+            return new MockScenarioConfig(exactBehavior);
+
+        var attemptKey = $"attempt:{attemptId:N}";
+        if (state.Scenarios.TryGetValue(attemptKey, out var attemptScenario))
+            return attemptScenario;
+        if (state.Behaviors.TryGetValue(attemptKey, out var attemptBehavior))
+            return new MockScenarioConfig(attemptBehavior);
+
+        if (state.QueuedPaymentScenarios.Count > 0)
         {
-            "test_fail_token" => MockPaymentBehavior.Decline,
-            "test_requires_action_token" => MockPaymentBehavior.RequiresAction,
-            "test_pending_token" => MockPaymentBehavior.DelayedSuccess,
-            "test_timeout_after_success_token" => MockPaymentBehavior.TimeoutAfterSuccess,
-            "test_timeout_after_decline_token" => MockPaymentBehavior.TimeoutAfterDecline,
-            "test_unavailable_token" => MockPaymentBehavior.ProviderUnavailable,
-            _ => MockPaymentBehavior.Success
-        };
+            var next = state.QueuedPaymentScenarios[0];
+            state.QueuedPaymentScenarios.RemoveAt(0);
+            state.Scenarios[idempotencyKey] = next;
+            state.Behaviors[idempotencyKey] = next.Behavior;
+            return next;
+        }
+
+        return new MockScenarioConfig(MockPaymentBehavior.Success);
     }
+
+    private static StoredPayment? FindPaymentUnsafe(MockState state, string idOrKey)
+    {
+        if (string.IsNullOrWhiteSpace(idOrKey)) return null;
+        if (state.Payments.TryGetValue(idOrKey, out var byKey)) return byKey;
+        if (state.PaymentKeyByProviderId.TryGetValue(idOrKey, out var mappedKey) &&
+            state.Payments.TryGetValue(mappedKey, out var byProviderId))
+            return byProviderId;
+        if (Guid.TryParse(idOrKey, out var attemptId))
+            return state.Payments.Values.FirstOrDefault(p => p.AttemptId == attemptId);
+        return null;
+    }
+
+    private static StoredRefund? FindRefundUnsafe(MockState state, string idOrKey)
+    {
+        if (string.IsNullOrWhiteSpace(idOrKey)) return null;
+        if (state.Refunds.TryGetValue(idOrKey, out var byKey)) return byKey;
+        if (state.RefundKeyByProviderId.TryGetValue(idOrKey, out var mappedKey) &&
+            state.Refunds.TryGetValue(mappedKey, out var byProviderId))
+            return byProviderId;
+        return null;
+    }
+
+    private static string NormalizeDeclineCode(string? reasonCode, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(reasonCode)) return fallback;
+        var upper = reasonCode.Trim().ToUpperInvariant();
+        return MockPaymentDeclineCodes.All.Contains(upper) ? upper : fallback;
+    }
+
+    private static string FormatDeclineMessage(string code) => code switch
+    {
+        MockPaymentDeclineCodes.InsufficientFunds => "Insufficient funds on synthetic demo card.",
+        MockPaymentDeclineCodes.CardExpired => "Synthetic demo card is expired.",
+        MockPaymentDeclineCodes.LimitExceeded => "Synthetic demo card payment limit exceeded.",
+        MockPaymentDeclineCodes.AuthenticationFailed => "Demo 3D Secure authentication failed.",
+        MockPaymentDeclineCodes.PaymentCancelled => "Demo payment cancelled by customer.",
+        MockPaymentDeclineCodes.PaymentRejected => "Demo payment rejected by simulator policy.",
+        _ => "Demo card declined."
+    };
 
     private static PaymentProviderResult ToPaymentResult(StoredPayment record) =>
         new(record.Status, record.ProviderPaymentId, record.Amount, record.Currency,
@@ -551,6 +818,17 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
     private static RefundProviderResult ToRefundResult(StoredRefund record) =>
         new(record.Status, record.ProviderRefundId, record.Amount, record.Currency,
             record.ErrorCode, record.ErrorMessage, record.OccurredAtUtc);
+
+    private static MockPaymentRecordView ToPaymentView(StoredPayment record) =>
+        new(record.AttemptId, record.IdempotencyKey, record.ProviderPaymentId,
+            record.Amount, record.Currency, record.Status, record.Behavior,
+            record.ActionUrl, record.ErrorCode, record.ErrorMessage,
+            record.OrderReference, record.SyntheticMethodLabel, record.ReturnUrl, record.OccurredAtUtc);
+
+    private static MockRefundRecordView ToRefundView(StoredRefund record) =>
+        new(record.OperationId, record.RefundIdempotencyKey, record.ProviderPaymentId,
+            record.ProviderRefundId, record.Amount, record.Currency, record.Status,
+            record.Behavior, record.ErrorCode, record.ErrorMessage, record.OccurredAtUtc);
 
     private MockState LoadStateUnsafe()
     {
@@ -573,6 +851,8 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
     {
         public bool GlobalOutage { get; set; }
         public Dictionary<string, MockPaymentBehavior> Behaviors { get; set; } = new();
+        public Dictionary<string, MockScenarioConfig> Scenarios { get; set; } = new();
+        public List<MockScenarioConfig> QueuedPaymentScenarios { get; set; } = new();
         public Dictionary<string, StoredPayment> Payments { get; set; } = new();
         public Dictionary<string, string> PaymentKeyByProviderId { get; set; } = new();
         public Dictionary<string, StoredRefund> Refunds { get; set; } = new();
@@ -591,6 +871,9 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
         public string? ActionUrl { get; set; }
         public string? ErrorCode { get; set; }
         public string? ErrorMessage { get; set; }
+        public string? OrderReference { get; set; }
+        public string SyntheticMethodLabel { get; set; } = DefaultSyntheticMethodLabel;
+        public string? ReturnUrl { get; set; }
         public DateTime OccurredAtUtc { get; set; }
     }
 

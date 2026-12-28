@@ -265,4 +265,71 @@ public sealed class MockPaymentAdapterContractTests : PaymentAdapterContractTest
         Action startExternalProd = () => PaymentProviderGuard.EnsureAllowed(externalProd, "Production");
         startExternalProd.Should().Throw<InvalidOperationException>();
     }
+
+    [Theory]
+    [InlineData("test_fail_token")]
+    [InlineData("test_requires_action_token")]
+    [InlineData("test_pending_token")]
+    [InlineData("test_timeout_after_success_token")]
+    [InlineData("test_unavailable_token")]
+    public async Task S8_Client_Checkout_Token_Cannot_Select_Payment_Outcome(string clientToken)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var result = await Adapter.CreatePaymentAsync(
+            new CreatePaymentProviderRequest(Guid.NewGuid(), $"pay-notoken-{Guid.NewGuid():N}", 200m, "UAH", clientToken), ct);
+
+        // S8 #11: client-supplied token never triggers decline, 3DS, pending, timeout, or outage.
+        result.Status.Should().Be(PaymentProviderStatus.Succeeded);
+        result.ProviderPaymentId.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public async Task S8_Simulator_Supports_All_Decline_Codes_ManualReview_DuplicateWebhook_And_Standalone_ActionUrl()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        foreach (var declineCode in MockPaymentDeclineCodes.All)
+        {
+            var key = $"pay-decline-{declineCode}-{Guid.NewGuid():N}";
+            await _mock.PrepareScenarioAsync(key, new MockScenarioConfig(MockPaymentBehavior.Decline, declineCode), ct);
+            var declined = await _mock.CreatePaymentAsync(
+                new CreatePaymentProviderRequest(Guid.NewGuid(), key, 150m, "UAH", "tok_opaque"), ct);
+            declined.Status.Should().Be(PaymentProviderStatus.Declined);
+            declined.ErrorCode.Should().Be(declineCode);
+        }
+
+        // ManualReview stays Unknown until explicitly resolved, and survives restart.
+        var reviewKey = $"pay-review-{Guid.NewGuid():N}";
+        await _mock.PrepareScenarioAsync(reviewKey, new MockScenarioConfig(MockPaymentBehavior.ManualReview, OrderReference: "ORD-REVIEW-1"), ct);
+        var review = await _mock.CreatePaymentAsync(
+            new CreatePaymentProviderRequest(Guid.NewGuid(), reviewKey, 320m, "UAH", "tok_opaque"), ct);
+        review.Status.Should().Be(PaymentProviderStatus.Unknown);
+        review.ErrorCode.Should().Be("manual_review_required");
+
+        var restarted = (MockPaymentProvider)RecreateAdapterAfterRestart();
+        var resolved = await restarted.ResolvePaymentAsync(review.ProviderPaymentId!, approved: true, ct: ct);
+        resolved.Should().NotBeNull();
+        resolved!.Status.Should().Be(PaymentProviderStatus.Succeeded);
+
+        // Re-resolving an already terminal payment is idempotent and cannot flip Succeeded to Declined.
+        var flipAttempt = await restarted.ResolvePaymentAsync(review.ProviderPaymentId!, approved: false, MockPaymentDeclineCodes.PaymentCancelled, ct);
+        flipAttempt!.Status.Should().Be(PaymentProviderStatus.Succeeded);
+
+        // RequiresAction produces standalone /demo/payments/{providerId} URL and signed webhook replay works.
+        var threeDsKey = $"pay-3ds-page-{Guid.NewGuid():N}";
+        await restarted.PrepareScenarioAsync(threeDsKey, new MockScenarioConfig(MockPaymentBehavior.RequiresAction, OrderReference: "ORD-3DS-1"), ct);
+        var threeDs = await restarted.CreatePaymentAsync(
+            new CreatePaymentProviderRequest(Guid.NewGuid(), threeDsKey, 450m, "UAH", "tok_opaque"), ct);
+        threeDs.Status.Should().Be(PaymentProviderStatus.RequiresAction);
+        threeDs.ActionUrl.Should().Be($"/demo/payments/{threeDs.ProviderPaymentId}");
+
+        await restarted.ResolvePaymentAsync(threeDs.ProviderPaymentId!, approved: true, ct: ct);
+        var pkg = await restarted.BuildSignedWebhookAsync(threeDs.ProviderPaymentId!, "evt-dup-1", ct);
+        pkg.Should().NotBeNull();
+        var verified = await restarted.VerifyAndParseWebhookAsync(
+            new PaymentWebhookPayload(pkg!.RawBody, new Dictionary<string, string> { [MockPaymentProvider.SignatureHeader] = pkg.Signature }), ct);
+        verified.IsValid.Should().BeTrue();
+        verified.Event!.EventId.Should().Be("evt-dup-1");
+        verified.Event.Status.Should().Be(PaymentProviderStatus.Succeeded);
+    }
 }

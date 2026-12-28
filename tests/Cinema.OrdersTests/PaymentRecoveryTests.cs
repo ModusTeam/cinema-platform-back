@@ -35,7 +35,7 @@ public class PaymentRecoveryTests
 
         // Provider committed payment, but local checkout crashed with Unknown outcome before Paid.
         fixture.Clock.SetUtcNow(start.AddMinutes(-5));
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
 
         var initial = await fixture.CheckoutAsync();
         initial.Error.Code.Should().Be("Payment.OutcomeUnknown");
@@ -88,7 +88,7 @@ public class PaymentRecoveryTests
             .Returns((true, 30, 50m));
         fixture.Loyalty.DeductPointsAsync(fixture.UserId, 30, fixture.Order.Id.Value, deductKey, Arg.Any<CancellationToken>())
             .Returns((true, 70, ""));
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
 
         (await fixture.CheckoutAsync(gold: true, usePoints: true)).Error.Code.Should().Be("Payment.OutcomeUnknown");
 
@@ -164,7 +164,7 @@ public class PaymentRecoveryTests
             .Returns((true, 30, 50m));
         fixture.Loyalty.DeductPointsAsync(fixture.UserId, 30, fixture.Order.Id.Value, deductKey, Arg.Any<CancellationToken>())
             .Returns((true, 70, ""));
-        fixture.Token = "test_timeout_after_decline_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterDecline);
 
         (await fixture.CheckoutAsync(gold: true, usePoints: true)).Error.Code.Should().Be("Payment.OutcomeUnknown");
 
@@ -242,7 +242,7 @@ public class PaymentRecoveryTests
                 fixture.Context.CheckoutAttempts.AsNoTracking().Single().RewardSnapshotId.Should().Be(snapshot.SnapshotId);
                 return new RewardDecision(snapshot.SnapshotId, "STARTED", now);
             });
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
         (await fixture.CheckoutAsync()).Error.Code.Should().Be("Payment.OutcomeUnknown");
         var saved = await fixture.Context.CheckoutAttempts.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
         saved.RewardStartedAtUtc.Should().Be(now);
@@ -263,7 +263,7 @@ public class PaymentRecoveryTests
         fixture.Loyalty.PrepareRewardAsync(Arg.Any<RewardPreparation>(), Arg.Any<CancellationToken>()).Returns(snapshot);
         fixture.Loyalty.TransitionRewardAsync(Arg.Any<RewardTransition>(), Arg.Any<CancellationToken>())
             .Returns(new RewardDecision(snapshot.SnapshotId, "STARTED", now), new RewardDecision(snapshot.SnapshotId, "RELEASED", now));
-        fixture.Token = "test_fail_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.Decline);
         (await fixture.CheckoutAsync()).Error.Code.Should().Be("Payment.Failed");
         var ct = TestContext.Current.CancellationToken;
         await fixture.CreateOrchestrator().RecoverPendingCompensationsAsync(ct);
@@ -404,7 +404,7 @@ public class PaymentRecoveryTests
         var start = DateTime.UtcNow.AddHours(2);
         await using var fixture = await RecoveryFixture.CreateAsync(start, start.AddHours(2));
         var ct = TestContext.Current.CancellationToken;
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
         (await fixture.CheckoutAsync()).Error.Code.Should().Be("Payment.OutcomeUnknown");
         fixture.Clock.SetUtcNow(start.AddHours(3));
         await fixture.RecoverPendingPaymentsAsync();
@@ -430,7 +430,7 @@ public class PaymentRecoveryTests
         var start = DateTime.UtcNow.AddHours(2);
         await using var fixture = await RecoveryFixture.CreateAsync(start, start.AddHours(2));
         var ct = TestContext.Current.CancellationToken;
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
         await fixture.CheckoutAsync();
         fixture.Clock.SetUtcNow(start.AddHours(3));
         await fixture.RecoverPendingPaymentsAsync();
@@ -463,7 +463,7 @@ public class PaymentRecoveryTests
         fixture.Loyalty.TransitionRewardAsync(Arg.Is<RewardTransition>(r => r.Action == "REFUNDED"), Arg.Any<CancellationToken>())
             .Returns(new RewardDecision(snapshotId, "RELEASED", end.AddMinutes(2)));
 
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
         (await fixture.CheckoutAsync()).Error.Code.Should().Be("Payment.OutcomeUnknown");
 
         // Late confirmation after EndTime -> TechnicalRefundPending; birthday reward MUST remain held.
@@ -539,7 +539,7 @@ public class PaymentRecoveryTests
 
         // Simulate late payment staged for technical refund, then conflicting Valid ticket appears.
         fixture.Clock.SetUtcNow(start.AddMinutes(-5));
-        fixture.Token = "test_timeout_after_success_token";
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
         (await fixture.CheckoutAsync()).Error.Code.Should().Be("Payment.OutcomeUnknown");
         fixture.Clock.SetUtcNow(end.AddMinutes(5));
         await fixture.RecoverPendingPaymentsAsync();
@@ -631,6 +631,8 @@ public class PaymentRecoveryTests
             NullLogger<OrderCheckoutOrchestrator>.Instance, Clock, Policy);
 
         public string Token { get; set; } = "token";
+        public Task QueueNextPaymentBehaviorAsync(MockPaymentBehavior behavior, string? declineCode = null)
+            => MockProvider.QueueNextPaymentScenarioAsync(new MockScenarioConfig(behavior, declineCode), TestContext.Current.CancellationToken);
         public Task<Result<Guid>> CheckoutAsync(bool gold = false, bool usePoints = false)
             => CreateOrchestrator().ProcessCheckoutAsync(UserId, Order.Id.Value, gold, usePoints, Token, TestContext.Current.CancellationToken);
 

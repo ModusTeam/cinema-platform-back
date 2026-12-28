@@ -67,3 +67,19 @@ dotnet test --project tests/Cinema.OrdersTests/Cinema.OrdersTests.csproj -c Rele
 ```
 
 Real-money payments remain disabled until sandbox verification (`PAY`) and explicit readiness sign-off (T031).
+
+## 6. Controlled Mock Simulator & Standalone Demo Redirect/3DS Page (S8 · T040)
+
+In `Development`, `Test`, and `Demo` environments (strictly disabled with HTTP `404` in `Production`), `MockPaymentProvider` and `DemoPaymentsController` expose:
+
+- **Simulator Control API** (`Admin`-only, non-Production):
+  - `GET /demo/payments/control/list` (`demo:payments:list`) — inspect persisted payments, refunds, prepared scenarios, and outage state.
+  - `POST /demo/payments/control/prepare` (`demo:payments:prepare`) — bind a deterministic behavior (`Success`, `Decline`, `Pending`, `DelayedSuccess`, `RequiresAction`, `TimeoutAfterSuccess`, `TimeoutAfterDecline`, `ProviderUnavailable`, `DuplicateWebhook`, `RefundPending`, `RefundTimeoutAfterSuccess`, `ManualReview`) and optional S8 decline reason code (`INSUFFICIENT_FUNDS`, `CARD_DECLINED`, `CARD_EXPIRED`, `LIMIT_EXCEEDED`, `AUTHENTICATION_FAILED`, `PAYMENT_CANCELLED`, `PAYMENT_REJECTED`) to an attempt/idempotency key.
+  - `POST /demo/payments/control/resolve` (`demo:payments:resolve`) — settle `Pending`, `RequiresAction`, or `ManualReview` payments idempotently.
+  - `POST /demo/payments/control/simulate-outage` / `POST /demo/payments/control/restore` — toggle simulated outage without mutating committed decisions.
+  - `POST /demo/payments/control/replay-webhook` (`demo:payments:replay-webhook`) — build a signed webhook and deliver it through the verified D2 reconciliation boundary.
+- **Standalone Demo Redirect & 3D Secure Pages** (non-Production only):
+  - `GET /demo/payments/{paymentId}` — Demo redirect screen displaying order/attempt reference, amount, currency, synthetic payment method, permanent **"DEMO MODE — NO REAL CHARGE"** banner, and Approve / 3DS / Cancel actions.
+  - `GET /demo/payments/{paymentId}/3ds` — Simulated 3D Secure screen with Approve / Decline (`AUTHENTICATION_FAILED`) / Cancel (`PAYMENT_CANCELLED`).
+  - `POST /demo/payments/{paymentId}/decision` — Idempotent settlement + D2 webhook notification (never collects card numbers, CVV, bank passwords, or SMS codes, and never mimics a real bank).
+- **Client Checkout Isolation (S8 #11)**: Checkout API payment tokens NEVER select decline/timeout/3DS outcomes; outcome control exists strictly outside the client checkout contract.
