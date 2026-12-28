@@ -105,6 +105,23 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
     public const string DefaultSyntheticMethodLabel = "Demo Card •••• 0000 (Synthetic)";
 
     private readonly string _statePath;
+    private MockState? _seedBatch;
+
+    // The single-writer demo importer publishes one complete snapshot instead of
+    // reserializing the entire file after each simulated operation.
+    public static MockPaymentProvider CreateSeedBatch(IOptions<PaymentProviderOptions> options, ILogger<MockPaymentProvider> logger)
+    {
+        var provider = new MockPaymentProvider(options, logger);
+        provider._seedBatch = provider.LoadStateUnsafe();
+        return provider;
+    }
+
+    public void PublishSeedBatch()
+    {
+        MockState batch = _seedBatch ?? throw new InvalidOperationException("No seed batch is active.");
+        _seedBatch = null;
+        SaveStateUnsafe(batch);
+    }
     private readonly string _webhookSecret;
     private readonly ILogger<MockPaymentProvider> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -372,7 +389,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                     ErrorMessage: "Mock payment provider unavailable.");
             }
 
-            var providerId = $"mpay_{Guid.NewGuid():N}"[..21];
+            var providerId = _seedBatch is null ? $"mpay_{Guid.NewGuid():N}"[..21] : $"mpay_{request.AttemptId:N}";
             var now = DateTime.UtcNow;
             var status = behavior switch
             {
@@ -568,7 +585,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                     ErrorMessage: "Mock payment provider unavailable.");
             }
 
-            var refundId = $"mref_{Guid.NewGuid():N}"[..21];
+            var refundId = _seedBatch is null ? $"mref_{Guid.NewGuid():N}"[..21] : $"mref_{request.OperationId:N}";
             var status = behavior switch
             {
                 MockPaymentBehavior.Decline => PaymentProviderStatus.Declined,
@@ -832,6 +849,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
 
     private MockState LoadStateUnsafe()
     {
+        if (_seedBatch is not null) return _seedBatch;
         if (!File.Exists(_statePath)) return new MockState();
         var json = File.ReadAllText(_statePath);
         return JsonSerializer.Deserialize<MockState>(json, JsonOptions) ?? new MockState();
@@ -839,6 +857,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
 
     private void SaveStateUnsafe(MockState state)
     {
+        if (_seedBatch is not null) return;
         var directory = Path.GetDirectoryName(_statePath);
         if (!string.IsNullOrWhiteSpace(directory))
             Directory.CreateDirectory(directory);

@@ -153,6 +153,17 @@ public partial class DbUpdaterCliTests
         }
     }
 
+    [Theory]
+    [InlineData("Development", "DEMO_ADMIN_PASSWORD")]
+    [InlineData("Production", "forbidden in Production")]
+    public async Task Demo_Must_Reject_Invalid_Configuration_Before_Migrations(string environment, string reason)
+    {
+        ProcessResult result = await RunAsync(["--seed-demo"], "Host=127.0.0.1;Port=1;Database=demo_test;Timeout=1", environment: environment);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains(reason, result.Output);
+        Assert.DoesNotContain("Connecting to PostgreSQL", result.Output);
+    }
+
     [Fact]
     public async Task Help_Explains_Commands_Without_Connecting()
     {
@@ -379,6 +390,8 @@ public partial class DbUpdaterCliTests
             }
         }
 
+        foreach (string name in new[] { "DEMO_ADMIN_PASSWORD", "DEMO_STAFF_PASSWORD", "DEMO_CUSTOMER_PASSWORD" })
+            startInfo.Environment.Remove(name);
         using Process process = Process.Start(startInfo)!;
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));

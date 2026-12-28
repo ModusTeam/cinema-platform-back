@@ -70,8 +70,7 @@ public class RefundMigrationPostgresTests
         Session session = Session.Create(EntityId<Session>.New(), start, start.AddHours(2), movie.Id, hall.Id, pricing.Id);
         Order order = Order.New(EntityId<Order>.New(), 100, user.Id, session.Id);
         order.MarkAsPaid("historical-unverified-charge");
-        db.AddRange(user, hall, movie, pricing, session);
-        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await HistoricalOrderParents.InsertAsync(db, user.Id, session.Id, TestContext.Current.CancellationToken);
         // The historical schema predates CheckoutVersion. Seed only its original columns.
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO orders (id, user_id, session_id, booking_date, paid_at, status, total_amount,

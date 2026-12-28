@@ -13,6 +13,7 @@
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
     <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+    <ProjectReference Include="../../Modules/Orders/Cinema.Orders.Application/Cinema.Orders.Application.csproj" />
     <ProjectReference Include="..\..\Cinema.Infrastructure\Cinema.Infrastructure.csproj" />
   </ItemGroup>
 

@@ -115,12 +115,13 @@ public class Order : BaseEntity
         EntityId<Order> id,
         decimal totalAmount,
         Guid userId,
-        EntityId<Session> sessionId)
+        EntityId<Session> sessionId,
+        DateTime? bookingDateUtc = null)
     {
         return new Order(
             id,
             totalAmount,
-            DateTime.UtcNow,
+            bookingDateUtc ?? DateTime.UtcNow,
             OrderStatus.Pending,
             null,
             userId,
@@ -170,7 +171,7 @@ public class Order : BaseEntity
     }
 
     // Null is an unverified historical/reconciliation fact, never an inferred currency.
-    public void MarkAsPaid(string externalTransactionId, string? currency = null)
+    public void MarkAsPaid(string externalTransactionId, string? currency = null, DateTime? paidAtUtc = null)
     {
         if (currency is not null && (currency.Length != 3 || !currency.All(char.IsAsciiLetterUpper)))
             throw new DomainException("Payment currency must be an uppercase three-letter code.");
@@ -190,7 +191,7 @@ public class Order : BaseEntity
 
         PaymentTransactionId = externalTransactionId;
         PaidCurrency = confirmedCurrency;
-        DateTime confirmedAt = DateTime.UtcNow;
+        DateTime confirmedAt = paidAtUtc ?? DateTime.UtcNow;
         // Match PostgreSQL precision before staging the outbox copy of this fact.
         PaidAt = confirmedAt.AddTicks(-(confirmedAt.Ticks % TimeSpan.TicksPerMicrosecond));
         Status = OrderStatus.Paid;

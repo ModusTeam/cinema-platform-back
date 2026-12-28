@@ -186,6 +186,7 @@ public class RecommendationTicketAccessPostgresTests(PostgresSchemaTemplate temp
         private readonly string _connectionString;
         private readonly string _adminConnectionString;
         private readonly string _databaseName;
+        private int _sessionSlot;
         private readonly Hall _activeHall = Hall.Create(EntityId<Hall>.New(), "Recommendation active hall");
         private readonly Hall _inactiveHall = Hall.Create(EntityId<Hall>.New(), "Recommendation inactive hall");
         private readonly SeatType _seatType = SeatType.New(EntityId<SeatType>.New(), "Recommendation standard", null);
@@ -246,8 +247,9 @@ public class RecommendationTicketAccessPostgresTests(PostgresSchemaTemplate temp
         public async Task AddTicketsAsync(Guid userId, Movie movie, OrderStatus status, int ticketCount, bool inactiveHall = false)
         {
             Hall hall = inactiveHall ? _inactiveHall : _activeHall;
-            Session session = Session.Create(EntityId<Session>.New(), DateTime.UtcNow.AddDays(2),
-                DateTime.UtcNow.AddDays(2).AddHours(2), movie.Id, hall.Id, _pricing.Id);
+            DateTime start = DateTime.UtcNow.AddDays(2).AddHours(4 * _sessionSlot++);
+            Session session = Session.Create(EntityId<Session>.New(), start,
+                start.AddHours(2), movie.Id, hall.Id, _pricing.Id);
             Context.Sessions.Add(session);
             Order order = Order.New(EntityId<Order>.New(), ticketCount * 50m, userId, session.Id);
             switch (status)

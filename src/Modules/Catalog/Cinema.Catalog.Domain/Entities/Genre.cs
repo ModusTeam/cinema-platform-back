@@ -25,10 +25,10 @@ public class Genre
         return new Genre(EntityId<Genre>.New(), externalId, name, slug);
     }
 
-    public static Genre Create(int? externalId, string name)
+    public static Genre Create(int? externalId, string name, EntityId<Genre>? id = null)
     {
         var slug = GenerateSlug(name);
-        return new Genre(EntityId<Genre>.New(), externalId, name, slug);
+        return new Genre(id ?? EntityId<Genre>.New(), externalId, name, slug);
     }
 
     public void Update(string name)

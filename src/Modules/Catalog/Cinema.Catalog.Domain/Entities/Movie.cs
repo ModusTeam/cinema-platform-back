@@ -81,6 +81,39 @@ public class Movie : BaseEntity
 
         return movie;
     }
+
+    public static Movie CreateDeterministic(
+        EntityId<Movie> id,
+        int? externalId,
+        string title,
+        string? description,
+        int durationMinutes,
+        int releaseYear,
+        MovieStatus status,
+        decimal rating,
+        string? ageRestriction,
+        string? posterUrl,
+        string? trailerUrl,
+        string? originalTitle,
+        EntityId<Language>? originalLanguageId)
+    {
+        return new Movie
+        {
+            Id = id,
+            ExternalId = externalId,
+            Title = title,
+            OriginalTitle = string.IsNullOrWhiteSpace(originalTitle) ? null : originalTitle.Trim(),
+            Description = description,
+            DurationMinutes = durationMinutes,
+            ReleaseYear = releaseYear,
+            Status = status,
+            Rating = rating,
+            AgeRestriction = ageRestriction,
+            PosterUrl = posterUrl,
+            TrailerUrl = trailerUrl,
+            OriginalLanguageId = originalLanguageId
+        };
+    }
     
     public void ChangeStatus(MovieStatus newStatus)
     {
