@@ -33,6 +33,19 @@ public abstract class PaymentAdapterContractTestsBase : IAsyncLifetime
     public ValueTask DisposeAsync() => CleanupAsync();
 
     [Fact]
+    public async Task Only_One_Full_Refund_Even_With_Different_Keys()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paid = await Adapter.CreatePaymentAsync(new(Guid.NewGuid(), "pay", 100m, "UAH", "ok"), ct);
+        var request = new CreateRefundProviderRequest(Guid.NewGuid(), "a", paid.ProviderPaymentId!, 100m, "UAH");
+        var other = request with { OperationId = Guid.NewGuid(), RefundIdempotencyKey = "b" };
+        var results = await Task.WhenAll(Adapter.CreateRefundAsync(request, ct), Adapter.CreateRefundAsync(other, ct));
+        results.Select(x => x.Status).Should().BeEquivalentTo(new[] { PaymentProviderStatus.Succeeded, PaymentProviderStatus.Conflict });
+        int winner = results[0].Status == PaymentProviderStatus.Succeeded ? 0 : 1;
+        (await Adapter.CreateRefundAsync(winner == 0 ? request : other, ct)).Should().Be(results[winner]);
+    }
+
+    [Fact]
     public async Task ProviderContract_Sync_Success_And_Idempotent_Replay_And_Conflict_Isolation()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -250,6 +263,6 @@ public sealed class MockPaymentAdapterContractTests : PaymentAdapterContractTest
 
         var externalProd = new PaymentProviderOptions { Provider = "External", AllowMockInProduction = false };
         Action startExternalProd = () => PaymentProviderGuard.EnsureAllowed(externalProd, "Production");
-        startExternalProd.Should().NotThrow();
+        startExternalProd.Should().Throw<InvalidOperationException>();
     }
 }

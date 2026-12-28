@@ -76,6 +76,7 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnName("notification_id");
 
                     b.Property<int>("OwnerVersion")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer")
                         .HasColumnName("owner_version");
 
@@ -89,6 +90,7 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnName("quarantined_at_utc");
 
                     b.Property<int>("Status")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer")
                         .HasColumnName("status");
 
@@ -310,6 +312,14 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("failure_code");
 
+                    b.Property<string>("FailureDescription")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_description");
+
+                    b.Property<string>("FailurePreviewJson")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_preview_json");
+
                     b.Property<int>("GraceMinutes")
                         .HasColumnType("integer")
                         .HasColumnName("grace_minutes");
@@ -345,6 +355,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("payment_key");
+
+                    b.Property<int>("PaymentRecoveryAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("payment_recovery_attempts");
 
                     b.Property<DateTime?>("PaymentStartedAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -383,6 +397,22 @@ namespace Cinema.Infrastructure.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("reserved_total");
+
+                    b.Property<bool>("RewardReleased")
+                        .HasColumnType("boolean")
+                        .HasColumnName("reward_released");
+
+                    b.Property<Guid?>("RewardSnapshotId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reward_snapshot_id");
+
+                    b.Property<string>("RewardSnapshotJson")
+                        .HasColumnType("text")
+                        .HasColumnName("reward_snapshot_json");
+
+                    b.Property<DateTime?>("RewardStartedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reward_started_at_utc");
 
                     b.Property<Guid>("SessionId")
                         .HasColumnType("uuid")
@@ -1419,8 +1449,8 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnName("price_snapshot");
 
                     b.Property<string>("SeatClassSnapshot")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
                         .HasColumnName("seat_class_snapshot");
 
                     b.Property<Guid>("SeatId")

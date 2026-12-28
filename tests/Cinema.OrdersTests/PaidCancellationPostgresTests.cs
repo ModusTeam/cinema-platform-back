@@ -98,6 +98,32 @@ public partial class RefundAdmissionPostgresTests
     }
 
     [Fact]
+    public async Task Cancellation_Queries_The_Original_Refund_After_Lost_Response()
+    {
+        await using Fixture f = await Fixture.Create(template);
+        var adapter = Substitute.For<IPaymentProviderAdapter>();
+        var loyalty = Substitute.For<ILoyaltyService>();
+        CreateRefundProviderRequest? submitted = null;
+        adapter.CreateRefundAsync(Arg.Any<CreateRefundProviderRequest>(), Arg.Any<CancellationToken>())
+            .Returns<Task<RefundProviderResult>>(call =>
+            {
+                submitted = call.Arg<CreateRefundProviderRequest>();
+                throw new TimeoutException();
+            });
+        adapter.GetRefundStatusAsync(Arg.Any<GetRefundStatusRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => new RefundProviderResult(PaymentProviderStatus.Succeeded, "refund-confirmed",
+                submitted!.Amount, submitted.Currency));
+        (await f.Cancellation(adapter, loyalty).CancelAsync(f.Order.Id.Value, f.Order.UserId, false, Ct))
+            .Error.Code.Should().Be("Payment.RefundReconciliationRequired");
+        (await f.Cancellation(adapter, loyalty).CancelAsync(f.Order.Id.Value, f.Order.UserId, false, Ct))
+            .IsSuccess.Should().BeTrue();
+        await adapter.Received(1).CreateRefundAsync(Arg.Any<CreateRefundProviderRequest>(), Arg.Any<CancellationToken>());
+        await adapter.Received(1).GetRefundStatusAsync(Arg.Is<GetRefundStatusRequest>(r =>
+            r.OperationId == submitted!.OperationId && r.RefundIdempotencyKey == submitted.RefundIdempotencyKey &&
+            r.ProviderPaymentId == submitted.ProviderPaymentId), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task Concurrent_paid_cancellations_share_one_owner_and_one_dispatch()
     {
         await using Fixture f = await Fixture.Create(template); PauseSave pause = new();
@@ -356,7 +382,7 @@ public partial class RefundAdmissionPostgresTests
         services.AddDbContext<ApplicationDbContext>((sp, b) => b.UseNpgsql(f.Connection, p => p.UseVector()).UseSnakeCaseNamingConvention()
             .AddInterceptors(sp.GetRequiredService<DispatchDomainEventsInterceptor>(), contexts));
         await using ServiceProvider provider = services.BuildServiceProvider();
-        PaidOrderCancellation cancellation = new(provider.GetRequiredService<IServiceScopeFactory>(), payment, loyalty);
+        PaidOrderCancellation cancellation = new(provider.GetRequiredService<IServiceScopeFactory>(), payment.AsProvider(), loyalty);
         (await cancellation.CancelAsync(f.Order.Id.Value, f.Order.UserId, false, disconnected.Token)).IsSuccess.Should().BeTrue();
         notifications.Should().Be(1);
         postCommitReadVerified.Should().BeTrue("post-commit callback errors must not be hidden by notification isolation");

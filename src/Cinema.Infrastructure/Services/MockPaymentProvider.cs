@@ -326,6 +326,11 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                     ErrorMessage: "Confirmed payment not found for refund.");
             }
 
+            // Full refunds only. A pending refund also reserves the entire charge.
+            if (state.Refunds.Values.Any(r => r.ProviderPaymentId == request.ProviderPaymentId &&
+                    r.Status != PaymentProviderStatus.Declined))
+                return new RefundProviderResult(PaymentProviderStatus.Conflict, ErrorCode: "charge_already_refunded");
+
             if (payment.Amount != request.Amount ||
                 !string.Equals(payment.Currency, request.Currency, StringComparison.Ordinal))
             {

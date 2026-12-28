@@ -506,7 +506,7 @@ public class OrderCheckoutCharacterizationTests
         fixture.Tickets.Single().TicketStatus.Should().Be(TicketStatus.Reserved);
 
         // Background recovery worker must not release GOLD while payment outcome is unknown.
-        await new OrderCheckoutOrchestrator(fixture.Context, fixture.Loyalty, fixture.Payment, fixture.Locks,
+        await new OrderCheckoutOrchestrator(fixture.Context, fixture.Loyalty, fixture.Payment.AsProvider(), fixture.Locks,
                 fixture.Gold, fixture.Publisher, NullLogger<OrderCheckoutOrchestrator>.Instance)
             .RecoverGoldCheckoutsAsync(TestContext.Current.CancellationToken);
 
@@ -779,7 +779,7 @@ public class OrderCheckoutCharacterizationTests
         public Task<Result<Guid>> CheckoutAsync(Guid? orderId = null, Guid? userId = null, Guid? sessionId = null,
             List<Guid>? seatIds = null, bool gold = false, bool usePoints = false, CancellationToken? ct = null)
         {
-            OrderCheckoutOrchestrator checkout = new(Context, Loyalty, Payment, Locks, Gold, Publisher,
+            OrderCheckoutOrchestrator checkout = new(Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             return checkout.ProcessCheckoutAsync(userId ?? UserId, sessionId ?? Session.Id.Value,
                 seatIds ?? [Seat.Id.Value], orderId ?? Order.Id.Value, gold, usePoints, "token", ct ?? TestContext.Current.CancellationToken);

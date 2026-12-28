@@ -228,7 +228,7 @@ public class SessionBoundaryTests
         public Task<Result<Guid>> CheckoutAsync(bool gold = false, bool usePoints = false)
         {
             var orchestrator = new OrderCheckoutOrchestrator(
-                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance, Clock, Policy);
             return orchestrator.ProcessCheckoutAsync(
                 UserId, Order.Id.Value, gold, usePoints, "token", TestContext.Current.CancellationToken);

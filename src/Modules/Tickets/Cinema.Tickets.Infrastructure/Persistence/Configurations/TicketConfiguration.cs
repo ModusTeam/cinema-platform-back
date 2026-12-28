@@ -20,7 +20,7 @@ public class TicketConfiguration : IEntityTypeConfiguration<Ticket>
             .HasPrecision(18, 2);
 
         builder.Property(x => x.SeatClassSnapshot)
-            .HasMaxLength(32);
+            .HasMaxLength(100);
 
         builder.Property(x => x.TicketStatus)
             .HasConversion<int>();

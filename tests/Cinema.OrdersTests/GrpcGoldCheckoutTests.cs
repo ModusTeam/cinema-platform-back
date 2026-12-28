@@ -14,6 +14,43 @@ namespace Cinema.OrdersTests;
 public class GrpcGoldCheckoutTests
 {
     [Fact]
+    public void Debit_Resolution_Matches_Loyalty_Wire_Examples()
+    {
+        var request = new ResolveCheckoutDebitRequest
+        {
+            UserId = "u", OrderId = "o", Amount = 150, IdempotencyKey = "k", CloseIfAbsent = true
+        };
+        var response = new ResolveCheckoutDebitResponse
+        {
+            Status = CheckoutDebitResolutionStatus.Conflict, BalanceAfter = 125, ErrorMessage = "ERR"
+        };
+        AssertWire(request, ResolveCheckoutDebitRequest.Parser, "0A017512016F18960122016B2801");
+        AssertWire(response, ResolveCheckoutDebitResponse.Parser, "0804107D1A03455252");
+    }
+
+    [Fact]
+    public void Gold_Compensation_Matches_Loyalty_Wire_Examples()
+    {
+        var request = new CompensateGoldLossRequest
+        {
+            CompensationId = "c", UserId = "u", OrderId = "o", AdminId = "a", Points = 25, Reason = "loss"
+        };
+        var response = new CompensateGoldLossResponse
+        {
+            CompensationId = "c", UserId = "u", OrderId = "o", Points = 25, Balance = 150, Tier = "GOLD", Success = true
+        };
+        AssertWire(request, CompensateGoldLossRequest.Parser, "0A01631201751A016F220161281932046C6F7373");
+        AssertWire(response, CompensateGoldLossResponse.Parser, "0A01631201751A016F20192896013204474F4C443801");
+    }
+
+    private static void AssertWire<T>(T message, MessageParser<T> parser, string hex) where T : IMessage<T>
+    {
+        byte[] bytes = Convert.FromHexString(hex);
+        message.ToByteArray().Should().Equal(bytes);
+        Assert.Equal(message, parser.ParseFrom(bytes));
+    }
+
+    [Fact]
     public void Gold_Messages_Match_The_Loyalty_Wire_Examples()
     {
         byte[] request = Convert.FromHexString("0A017512016F");

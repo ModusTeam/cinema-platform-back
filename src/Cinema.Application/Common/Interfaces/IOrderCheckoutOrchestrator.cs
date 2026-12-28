@@ -4,6 +4,8 @@ namespace Cinema.Application.Common.Interfaces;
 
 public interface IOrderCheckoutOrchestrator
 {
+    Task ReconcileWebhookAsync(NormalizedPaymentWebhookEvent notification, CancellationToken ct);
+
     Task RecoverGoldCheckoutsAsync(CancellationToken ct);
 
     Task RecoverPendingPaymentsAsync(CancellationToken ct);

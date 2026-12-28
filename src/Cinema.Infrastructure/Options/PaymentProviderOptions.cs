@@ -14,9 +14,12 @@ public static class PaymentProviderGuard
 {
     public static void EnsureAllowed(PaymentProviderOptions options, string? environmentName)
     {
-        if (string.Equals(environmentName, "Production", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(options.Provider, "Mock", StringComparison.OrdinalIgnoreCase) &&
-            !options.AllowMockInProduction)
+        if (!string.Equals(options.Provider, "Mock", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("No adapter is registered for the configured payment provider.");
+
+        if (string.IsNullOrWhiteSpace(environmentName) ||
+            (string.Equals(environmentName.Trim(), "Production", StringComparison.OrdinalIgnoreCase) &&
+             !options.AllowMockInProduction))
         {
             throw new InvalidOperationException(
                 "MockPaymentProvider cannot be enabled in Production. Configure a verified external payment provider adapter (T031).");

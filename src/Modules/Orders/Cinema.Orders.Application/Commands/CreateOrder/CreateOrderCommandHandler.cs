@@ -29,7 +29,7 @@ public class CreateOrderCommandHandler(
                     .SingleOrDefaultAsync(a => a.UserId == userId.Value && a.IdempotencyKey == request.IdempotencyKey, ct);
                 if (priorAttempt is not null)
                 {
-                    var priorSeats = await context.Tickets.AsNoTracking()
+                    var priorSeats = await context.Tickets.IgnoreQueryFilters().AsNoTracking()
                         .Where(t => t.OrderId == priorAttempt.OrderId)
                         .Select(t => t.SeatId.Value)
                         .ToListAsync(ct);

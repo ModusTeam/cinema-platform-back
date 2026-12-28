@@ -28,7 +28,7 @@ public static class DependencyInjection
         options.AddPolicy(SeatAvailabilityCachePolicy, builder => builder.NoCache());
     }
 
-    public static IServiceCollection AddWebServices(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddWebServices(this IServiceCollection services, IConfiguration configuration, string environmentName)
     {
         Mapster.TypeAdapterConfig.GlobalSettings.Scan(Assembly.GetExecutingAssembly());
 
@@ -39,7 +39,7 @@ public static class DependencyInjection
         services.AddOrdersApplication();
         services.AddHostedService<CheckoutRecoveryWorker>();
         services.AddHostedService<NotificationDeliveryWorker>();
-        services.AddInfrastructureServices(configuration);
+        services.AddInfrastructureServices(configuration, environmentName);
         services.AddCatalogInfrastructure(configuration);
         services.AddSchedulingInfrastructure();
         services.AddBookingInfrastructure();

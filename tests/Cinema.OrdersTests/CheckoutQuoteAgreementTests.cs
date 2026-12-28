@@ -112,6 +112,11 @@ public class CheckoutQuoteAgreementTests
 
         var confirmed = await fixture.StartCheckoutAsync(usePoints: true, quoteId: updatedPreview.QuoteId, idempotencyKey: "key-2");
         confirmed.IsSuccess.Should().BeTrue();
+        fixture.Context.ChangeTracker.Clear();
+        var oldReplay = await fixture.StartCheckoutAsync(usePoints: true, quoteId: originalQuoteId, idempotencyKey: "key-1");
+        oldReplay.Error.Code.Should().Be("Order.QuoteChanged");
+        oldReplay.Error.Metadata.Should().BeEquivalentTo(updatedPreview);
+        (await fixture.Context.CheckoutAttempts.CountAsync(TestContext.Current.CancellationToken)).Should().Be(2);
         await fixture.Payment.Received(1).ProcessPaymentAsync(120m, "UAH", "token", Arg.Any<CancellationToken>());
     }
 
@@ -198,6 +203,11 @@ public class CheckoutQuoteAgreementTests
         var confirmed = await fixture.CreateOrderAsync(usePoints: true, quoteId: q2.QuoteId, idempotencyKey: "create-k2");
         confirmed.IsSuccess.Should().BeTrue();
         confirmed.Value.Should().Be(q2.OrderId.Value);
+        fixture.Context.ChangeTracker.Clear();
+        var oldReplay = await fixture.CreateOrderAsync(usePoints: true, quoteId: q1, idempotencyKey: "create-k1");
+        oldReplay.Error.Code.Should().Be("Order.QuoteChanged");
+        oldReplay.Error.Metadata.Should().BeEquivalentTo(q2);
+        (await fixture.Context.CheckoutAttempts.CountAsync(TestContext.Current.CancellationToken)).Should().Be(2);
         await fixture.Payment.Received(1).ProcessPaymentAsync(120m, "UAH", "token", Arg.Any<CancellationToken>());
     }
 
@@ -269,7 +279,7 @@ public class CheckoutQuoteAgreementTests
         public Task<Result<Guid>> StartCheckoutAsync(bool gold = false, bool usePoints = false, Guid? quoteId = null, string? idempotencyKey = null)
         {
             var orchestrator = new OrderCheckoutOrchestrator(
-                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             var handler = new StartCheckoutCommandHandler(CurrentUser, orchestrator);
             return handler.Handle(
@@ -280,7 +290,7 @@ public class CheckoutQuoteAgreementTests
         public Task<Result<Guid>> CreateOrderAsync(bool gold = false, bool usePoints = false, Guid? quoteId = null, string? idempotencyKey = null)
         {
             var orchestrator = new OrderCheckoutOrchestrator(
-                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             var reservationService = Substitute.For<IOrderReservationService>();
             reservationService.ReserveOrderAsync(UserId, Session.Id.Value, Arg.Any<List<Guid>>(), Arg.Any<CancellationToken>())

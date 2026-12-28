@@ -26,6 +26,7 @@ using Cinema.Catalog.Domain.Enums;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
+using Cinema.Application.Common.Notifications;
 using Cinema.Domain.Shared;
 using Cinema.Infrastructure.Persistence;
 using Cinema.Infrastructure.Persistence.Interceptors;
@@ -391,7 +392,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
             .Select(message => message.Body).SingleAsync(TestContext.Current.CancellationToken);
 
     private static async Task<Result<Guid>> RunPaymentFactsCheckoutAsync(ServiceProvider services,
-        ReservationDatabase database, Guid orderId, IPaymentService? paymentService = null, int pointsUsed = 0)
+        ReservationDatabase database, Guid orderId, IPaymentService? paymentService = null, int pointsUsed = 0, Guid? snapshotId = null)
     {
         await using AsyncServiceScope scope = services.CreateAsyncScope();
         ApplicationDbContext context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -407,11 +408,37 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
             loyalty.DeductPointsAsync(database.UserId, pointsUsed, orderId, Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns((true, 0, ""));
         }
-        OrderCheckoutOrchestrator checkout = new(context, loyalty, payment,
+        if (snapshotId is Guid id)
+        {
+            var now = DateTime.UtcNow;
+            loyalty.PrepareRewardAsync(Arg.Any<RewardPreparation>(), Arg.Any<CancellationToken>())
+                .Returns(new FrozenReward(id, "D5-v1", now, now.AddMinutes(15), "BRONZE", 300, 10000, 1, false, 0, "PREPARED"));
+            loyalty.TransitionRewardAsync(Arg.Any<RewardTransition>(), Arg.Any<CancellationToken>())
+                .Returns(new RewardDecision(id, "STARTED", now));
+        }
+        OrderCheckoutOrchestrator checkout = new(context, loyalty, payment.AsProvider(),
             Substitute.For<ISeatLockingService>(), Substitute.For<IGoldUpgradePricingService>(),
-            scope.ServiceProvider.GetRequiredService<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
+            scope.ServiceProvider.GetRequiredService<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance,
+            policyOptions: new CheckoutPolicyOptions { PrepareRewardSnapshots = snapshotId.HasValue });
         return await checkout.ProcessCheckoutAsync(database.UserId, database.Session.Id.Value,
             [database.Seat.Id.Value], orderId, false, pointsUsed > 0, "token", TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task FrozenReward_Reference_Commits_With_Paid_Order_And_Outbox()
+    {
+        await using var database = await ReservationDatabase.CreateAsync(template);
+        var reserved = await database.ReserveAsync(database.Seat.Id.Value);
+        await using var services = CreateOutboxServices(database.ConnectionString,
+            withDomainHandlers: true, rawJson: true, retries: true);
+        var id = Guid.NewGuid();
+        (await RunPaymentFactsCheckoutAsync(services, database, reserved.Value, snapshotId: id)).IsSuccess.Should().BeTrue();
+        await using var verify = database.NewContext();
+        var attempt = await verify.CheckoutAttempts.SingleAsync(TestContext.Current.CancellationToken);
+        attempt.RewardSnapshotId.Should().Be(id);
+        attempt.RewardStartedAtUtc.Should().NotBeNull();
+        using var json = JsonDocument.Parse(await PaymentFactsBodyAsync(verify));
+        json.RootElement.GetProperty("data").GetProperty("rewardSnapshotId").GetGuid().Should().Be(id);
     }
 
     [Fact]
@@ -846,6 +873,20 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
     }
 
     [Fact]
+    public async Task Reservation_Preserves_The_Entire_Seat_Type_Name()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var ct = TestContext.Current.CancellationToken;
+        string name = new string('A', 100);
+        await database.Context.SeatTypes.Where(x => x.Id == database.Seat.SeatTypeId)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.Name, name), ct);
+
+        (await database.ReserveAsync(database.Seat.Id.Value)).IsSuccess.Should().BeTrue();
+        await using var verify = database.NewContext();
+        (await verify.Tickets.SingleAsync(ct)).SeatClassSnapshot.Should().Be(name);
+    }
+
+    [Fact]
     public async Task ReservationReplay_Receipt_Failure_Rolls_Back_Order_And_Tickets()
     {
         await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
@@ -1127,6 +1168,145 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
     }
 
     [Fact]
+    public async Task Wave45_GetAdminUsers_Chunks_Wide_Email_Search_Preserving_Global_Order_And_Total()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var context = database.Context;
+        const int totalMatching = 520; // > UserIdChunkSize (500)
+        var userIds = new List<Guid>(totalMatching);
+        for (int i = 0; i < totalMatching; i++)
+        {
+            var id = Guid.NewGuid();
+            userIds.Add(id);
+            context.Users.Add(new User
+            {
+                Id = id,
+                Email = $"match{i}@cinema.test",
+                UserName = $"match{i}@cinema.test"
+            });
+        }
+        await context.SaveChangesAsync(ct);
+
+        var loyalty = Substitute.For<IAdminLoyaltyService>();
+        loyalty.GetUsersAsync(Arg.Any<int>(), Arg.Any<int>(), "GOLD", Arg.Any<IEnumerable<Guid>?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var take = call.ArgAt<int>(0);
+                var skip = call.ArgAt<int>(1);
+                var ids = call.ArgAt<IEnumerable<Guid>?>(3)?.ToList() ?? [];
+                // Every matching user has identical lifetimePoints = 5000 so UserId tie-break is exercised globally.
+                var ordered = ids.OrderBy(id => id)
+                    .Select(id => new AdminUserProfileDto(id, string.Empty, string.Empty, "GOLD", 500, 5000))
+                    .ToList();
+                return new AdminUsersListDto(ordered.Skip(skip).Take(take).ToList(), ordered.Count);
+            });
+
+        var handler = new Cinema.Application.AdminLoyalty.Queries.GetAdminUsersQueryHandler(loyalty, context);
+        var page1 = await handler.Handle(new Cinema.Application.AdminLoyalty.Queries.GetAdminUsersQuery(100, 0, "GOLD", "match"), ct);
+        var page2 = await handler.Handle(new Cinema.Application.AdminLoyalty.Queries.GetAdminUsersQuery(100, 100, "GOLD", "match"), ct);
+
+        page1.TotalCount.Should().Be(totalMatching);
+        page1.Profiles.Should().HaveCount(100);
+        page2.Profiles.Should().HaveCount(100);
+        var globalExpected = userIds.OrderBy(id => id).Take(200).ToList();
+        page1.Profiles.Concat(page2.Profiles).Select(p => p.UserId).Should().Equal(globalExpected);
+    }
+
+    [Fact]
+    public async Task Wave45_Webhook_And_Scan_Share_Lock_And_Backoff()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var ct = TestContext.Current.CancellationToken;
+        var order = Order.New(EntityId<Order>.New(), 50m, database.UserId, database.Session.Id);
+        var attempt = CheckoutAttempt.Start(order, false, false);
+        attempt.BeginPaymentDispatch(order, "payment-key", 50m, "UAH", DateTime.UtcNow);
+        database.Context.Orders.Add(order);
+        database.Context.CheckoutAttempts.Add(attempt);
+        await database.Context.SaveChangesAsync(ct);
+        await using var other = database.NewContext();
+        var provider = Substitute.For<IPaymentProviderAdapter>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<PaymentProviderResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.GetPaymentStatusAsync(Arg.Any<GetPaymentStatusRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { started.TrySetResult(); return release.Task; });
+        OrderCheckoutOrchestrator Worker(ApplicationDbContext db) => new(db, Substitute.For<ILoyaltyService>(), provider,
+            Substitute.For<ISeatLockingService>(), Substitute.For<IGoldUpgradePricingService>(),
+            Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
+        var hint = new NormalizedPaymentWebhookEvent("evt", PaymentWebhookOperationType.Payment,
+            "payment-key", "provider-id", PaymentProviderStatus.Succeeded, 50m, "UAH", DateTime.UtcNow);
+        var webhook = Worker(other).ReconcileWebhookAsync(hint, ct);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await Worker(database.Context).RecoverPendingPaymentsAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        finally
+        {
+            release.TrySetResult(new PaymentProviderResult(PaymentProviderStatus.Pending));
+            await webhook;
+        }
+        await Worker(database.Context).ReconcileWebhookAsync(hint, ct);
+        await provider.Received(1).GetPaymentStatusAsync(Arg.Any<GetPaymentStatusRequest>(), Arg.Any<CancellationToken>());
+        var current = await other.CheckoutAttempts.AsNoTracking().SingleAsync(a => a.Id == attempt.Id, ct);
+        current.PaymentRecoveryAttempts.Should().Be(1);
+        current.PaymentState.Should().NotBe(CheckoutPaymentState.Succeeded);
+    }
+
+    [Fact]
+    public async Task Wave45_History_Cursor_Paginates_Equal_Starts()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var ct = TestContext.Current.CancellationToken;
+        var orders = Enumerable.Range(0, 205).Select(_ =>
+            Order.New(EntityId<Order>.New(), 50m, database.UserId, database.Session.Id)).ToArray();
+        foreach (var order in orders) order.MarkAsFailed();
+        database.Context.Orders.AddRange(orders);
+        await database.Context.SaveChangesAsync(ct);
+        var user = Substitute.For<ICurrentUserService>();
+        user.UserId.Returns(database.UserId);
+        var handler = new GetMyOrdersQueryHandler(database.Context, user);
+        var seen = new List<Guid>();
+        string? cursor = null;
+        foreach (int count in new[] { 100, 100, 5 })
+        {
+            var page = await handler.Handle(new GetMyOrdersQuery(100, Cursor: cursor), ct);
+            page.Value.PastOrders.Should().HaveCount(count);
+            seen.AddRange(page.Value.PastOrders.Select(o => o.Id));
+            cursor = page.Value.NextPastCursor;
+        }
+        cursor.Should().BeNull();
+        seen.Should().BeEquivalentTo(orders.Select(o => o.Id.Value));
+        var invalid = await handler.Handle(new GetMyOrdersQuery(Cursor: $"v1:{long.MaxValue}:{Guid.NewGuid():D}"), ct);
+        invalid.Error.Code.Should().Be("Pagination.InvalidCursor");
+    }
+
+    [Fact]
+    public async Task Wave45_Notification_Lease_Rejects_Concurrent_And_Stale_Owners()
+    {
+        await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var row = NotificationDelivery.Create(Guid.NewGuid(), "email", "loyalty.points_expiring", database.UserId, "{}", now);
+        database.Context.NotificationDeliveries.Add(row);
+        await database.Context.SaveChangesAsync(ct);
+        await using var other = database.NewContext();
+        var replica = await other.NotificationDeliveries.SingleAsync(d => d.Id == row.Id, ct);
+        var token = Guid.NewGuid();
+        row.TryClaim(token, now, TimeSpan.FromSeconds(30)).Should().BeTrue();
+        replica.TryClaim(Guid.NewGuid(), now, TimeSpan.FromSeconds(30)).Should().BeTrue();
+        await database.Context.SaveChangesAsync(ct);
+        Func<Task> competing = () => other.SaveChangesAsync(ct);
+        await competing.Should().ThrowAsync<DbUpdateConcurrencyException>();
+        await other.Entry(replica).ReloadAsync(ct);
+        replica.TryClaim(Guid.NewGuid(), now.AddMinutes(1), TimeSpan.FromSeconds(30)).Should().BeTrue();
+        await other.SaveChangesAsync(ct);
+        row.MarkDelivered(token, row.OwnerVersion, now.AddSeconds(10)).Should().BeTrue();
+        Func<Task> stale = () => database.Context.SaveChangesAsync(ct);
+        await stale.Should().ThrowAsync<DbUpdateConcurrencyException>();
+    }
+
+    [Fact]
     public async Task History_Batches_Tickets_And_Matches_Original_Projection()
     {
         await using ReservationDatabase database = await ReservationDatabase.CreateAsync(template);
@@ -1176,7 +1356,9 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         mine.Value.ActiveOrders.Select(order => order.Id).Should().Equal(first.Id.Value, second.Id.Value);
         mine.Value.ActiveOrders.Single(order => order.Id == first.Id.Value).Tickets.Should().HaveCount(2);
         mine.Value.ActiveOrders.Single(order => order.Id == second.Id.Value).Tickets.Should().BeEmpty();
-        counter.Commands.Should().HaveCount(3);
+        mine.Value.TotalActiveCount.Should().Be(mine.Value.ActiveOrders.Count);
+        counter.Commands.Should().HaveCount(5); // Two counts, two pages and one ticket batch.
+        counter.Commands.Count(sql => sql.Contains("count(", StringComparison.OrdinalIgnoreCase)).Should().Be(2);
         counter.Commands.Last().Should().Contain("tickets").And.Contain("order_id");
 
         counter.Commands.Clear();
@@ -1854,7 +2036,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         gold.CalculateAsync(Arg.Any<Session>(), Arg.Any<IReadOnlyCollection<GoldUpgradeTicketPrice>>(), Arg.Any<CancellationToken>())
             .Returns(Result.Success(new GoldUpgradePricingQuote(true, 30m, 20m,
                 database.Seat.Id.Value, 50m, 30m, null)));
-        OrderCheckoutOrchestrator checkout = new(checkoutContext, loyalty, payment,
+        OrderCheckoutOrchestrator checkout = new(checkoutContext, loyalty, payment.AsProvider(),
             Substitute.For<ISeatLockingService>(), gold, Substitute.For<IPublishEndpoint>(),
             NullLogger<OrderCheckoutOrchestrator>.Instance);
 
@@ -1891,7 +2073,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         payment.ProcessPaymentAsync(100m, "UAH", "token", Arg.Any<CancellationToken>())
             .Returns(PaymentResult.Success("two-tickets"));
         IPublishEndpoint publisher = Substitute.For<IPublishEndpoint>();
-        OrderCheckoutOrchestrator checkout = new(checkoutContext, Substitute.For<ILoyaltyService>(), payment,
+        OrderCheckoutOrchestrator checkout = new(checkoutContext, Substitute.For<ILoyaltyService>(), payment.AsProvider(),
             Substitute.For<ISeatLockingService>(), Substitute.For<IGoldUpgradePricingService>(), publisher,
             NullLogger<OrderCheckoutOrchestrator>.Instance);
 
@@ -1923,7 +2105,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         gold.CalculateAsync(Arg.Any<Session>(), Arg.Any<IReadOnlyCollection<GoldUpgradeTicketPrice>>(), Arg.Any<CancellationToken>())
             .Returns(Result.Success(new GoldUpgradePricingQuote(true, 30m, 20m,
                 database.Seat.Id.Value, 50m, 30m, null)));
-        OrderCheckoutOrchestrator checkout = new(checkoutContext, loyalty, payment,
+        OrderCheckoutOrchestrator checkout = new(checkoutContext, loyalty, payment.AsProvider(),
             Substitute.For<ISeatLockingService>(), gold, Substitute.For<IPublishEndpoint>(),
             NullLogger<OrderCheckoutOrchestrator>.Instance);
 
@@ -1957,7 +2139,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         payment.ProcessPaymentAsync(50m, "UAH", "token", Arg.Any<CancellationToken>())
             .Returns(PaymentResult.Success("filtered-ticket"));
         IPublishEndpoint publisher = Substitute.For<IPublishEndpoint>();
-        OrderCheckoutOrchestrator checkout = new(checkoutContext, Substitute.For<ILoyaltyService>(), payment,
+        OrderCheckoutOrchestrator checkout = new(checkoutContext, Substitute.For<ILoyaltyService>(), payment.AsProvider(),
             Substitute.For<ISeatLockingService>(), Substitute.For<IGoldUpgradePricingService>(), publisher,
             NullLogger<OrderCheckoutOrchestrator>.Instance);
 
@@ -2000,7 +2182,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         IPaymentService payment = Substitute.For<IPaymentService>();
         payment.ProcessPaymentAsync(50m, "UAH", "test_fail_token", Arg.Any<CancellationToken>())
             .Returns(PaymentResult.Failure("declined"));
-        OrderCheckoutOrchestrator checkout = new(checkoutContext, Substitute.For<ILoyaltyService>(), payment,
+        OrderCheckoutOrchestrator checkout = new(checkoutContext, Substitute.For<ILoyaltyService>(), payment.AsProvider(),
             Substitute.For<ISeatLockingService>(), Substitute.For<IGoldUpgradePricingService>(),
             Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
 
@@ -2148,7 +2330,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
     }
 
     private static OrderCheckoutOrchestrator CreateCheckout(ApplicationDbContext context, IPaymentService payment) =>
-        new(context, Substitute.For<ILoyaltyService>(), payment, Substitute.For<ISeatLockingService>(),
+        new(context, Substitute.For<ILoyaltyService>(), payment.AsProvider(), Substitute.For<ISeatLockingService>(),
             Substitute.For<IGoldUpgradePricingService>(), Substitute.For<IPublishEndpoint>(),
             NullLogger<OrderCheckoutOrchestrator>.Instance);
 
@@ -2170,7 +2352,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         Result<Guid> retry = await CreateCheckout(retryContext, payment).ProcessCheckoutAsync(
             database.UserId, database.Session.Id.Value, [database.Seat.Id.Value], reserved.Value,
             false, false, "token", TestContext.Current.CancellationToken);
-        retry.Error.Code.Should().Be("Order.InvalidState");
+        retry.Error.Code.Should().Be("Order.PaymentReconciliationRequired");
         await payment.Received(1).ProcessPaymentAsync(50m, "UAH", "token", Arg.Any<CancellationToken>());
         await using ApplicationDbContext verify = database.NewContext();
         (await verify.Orders.SingleAsync(item => item.Id == new EntityId<Order>(reserved.Value),
@@ -2585,7 +2767,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         loyalty.RollbackGoldUpgradeAsync(database.UserId, reserved.Value, Arg.Any<CancellationToken>()).Returns((true, ""));
         await using (ApplicationDbContext recovery = database.NewContext())
         {
-            OrderCheckoutOrchestrator worker = new(recovery, loyalty, Substitute.For<IPaymentService>(),
+            OrderCheckoutOrchestrator worker = new(recovery, loyalty, Substitute.For<IPaymentProviderAdapter>(),
                 Substitute.For<ISeatLockingService>(), Substitute.For<IGoldUpgradePricingService>(),
                 Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
             await worker.RecoverGoldCheckoutsAsync(TestContext.Current.CancellationToken);
@@ -2593,16 +2775,30 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         }
         await using ApplicationDbContext verify = database.NewContext();
         Order persisted = await verify.Orders.SingleAsync(TestContext.Current.CancellationToken);
+        if (paymentStarted)
+        {
+            // REC-14: a missing provider outcome must never release a consumed GOLD quota.
+            persisted.GoldPaymentOutcomeUnknown.Should().BeTrue();
+            persisted.GoldCheckoutState.Should().Be(GoldCheckoutState.Consumed);
+            persisted.TotalAmount.Should().Be(30m);
+            var held = await verify.Tickets.SingleAsync(TestContext.Current.CancellationToken);
+            held.TicketStatus.Should().Be(TicketStatus.Reserved);
+            held.IsGoldUpgraded.Should().BeTrue();
+            held.PriceSnapshot.Should().Be(30m);
+            (await database.ReserveAsync(database.Seat.Id.Value)).IsSuccess.Should().BeFalse();
+            await loyalty.DidNotReceive().RollbackGoldUpgradeAsync(database.UserId, reserved.Value, Arg.Any<CancellationToken>());
+            return;
+        }
         persisted.GoldCheckoutState.Should().Be(GoldCheckoutState.Compensated);
-        persisted.Status.Should().Be(paymentStarted ? OrderStatus.PaymentOutcomeUnknown : OrderStatus.Failed);
-        persisted.GoldPaymentOutcomeUnknown.Should().Be(paymentStarted);
+        persisted.Status.Should().Be(OrderStatus.Failed);
+        persisted.GoldPaymentOutcomeUnknown.Should().BeFalse();
         persisted.TotalAmount.Should().Be(50m);
         persisted.PaidAmount.Should().Be(50m);
         Ticket restored = await verify.Tickets.SingleAsync(TestContext.Current.CancellationToken);
         restored.PriceSnapshot.Should().Be(50m);
         restored.IsGoldUpgraded.Should().BeFalse();
-        restored.TicketStatus.Should().Be(paymentStarted ? TicketStatus.Reserved : TicketStatus.Released);
-        (await database.ReserveAsync(database.Seat.Id.Value)).IsSuccess.Should().Be(!paymentStarted);
+        restored.TicketStatus.Should().Be(TicketStatus.Released);
+        (await database.ReserveAsync(database.Seat.Id.Value)).IsSuccess.Should().BeTrue();
         await loyalty.Received(useConfirmed ? 0 : 1).UseGoldUpgradeAsync(database.UserId, reserved.Value, Arg.Any<CancellationToken>());
         await loyalty.Received(1).RollbackGoldUpgradeAsync(database.UserId, reserved.Value, Arg.Any<CancellationToken>());
     }
@@ -2627,7 +2823,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         gold.CalculateAsync(Arg.Any<Session>(), Arg.Any<IReadOnlyCollection<GoldUpgradeTicketPrice>>(), Arg.Any<CancellationToken>())
             .Returns(Result.Success(new GoldUpgradePricingQuote(true, 30m, 20m, database.Seat.Id.Value, 50m, 30m, null)));
         await using ApplicationDbContext activeContext = database.NewContext();
-        OrderCheckoutOrchestrator active = new(activeContext, loyalty, payment, Substitute.For<ISeatLockingService>(),
+        OrderCheckoutOrchestrator active = new(activeContext, loyalty, payment.AsProvider(), Substitute.For<ISeatLockingService>(),
             gold, Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
         Task<Result<Guid>> checkout = active.ProcessCheckoutAsync(database.UserId, database.Session.Id.Value,
             [database.Seat.Id.Value], reserved.Value, true, false, "token", TestContext.Current.CancellationToken);
@@ -2635,7 +2831,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         try
         {
             await using ApplicationDbContext recoveryContext = database.NewContext();
-            OrderCheckoutOrchestrator recovery = new(recoveryContext, loyalty, payment, Substitute.For<ISeatLockingService>(),
+            OrderCheckoutOrchestrator recovery = new(recoveryContext, loyalty, payment.AsProvider(), Substitute.For<ISeatLockingService>(),
                 gold, Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
             await recovery.RecoverGoldCheckoutsAsync(TestContext.Current.CancellationToken);
             Result<Guid> duplicate = await recovery.ProcessCheckoutAsync(database.UserId, database.Session.Id.Value,
@@ -2685,7 +2881,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         gold.CalculateAsync(Arg.Any<Session>(), Arg.Any<IReadOnlyCollection<GoldUpgradeTicketPrice>>(), Arg.Any<CancellationToken>())
             .Returns(Result.Success(new GoldUpgradePricingQuote(true, 30m, 20m, database.Seat.Id.Value, 50m, 30m, null)));
         await using ApplicationDbContext activeContext = database.NewContext(retries: true);
-        OrderCheckoutOrchestrator active = new(activeContext, loyalty, payment, Substitute.For<ISeatLockingService>(),
+        OrderCheckoutOrchestrator active = new(activeContext, loyalty, payment.AsProvider(), Substitute.For<ISeatLockingService>(),
             gold, Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
         Task<Result<Guid>> checkout = active.ProcessCheckoutAsync(database.UserId, database.Session.Id.Value,
             [database.Seat.Id.Value], reserved.Value, true, stage == "discount", "token", TestContext.Current.CancellationToken);
@@ -2699,7 +2895,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
             terminate.Parameters.AddWithValue("backend", backend);
             await terminate.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
             await using ApplicationDbContext recoveryContext = database.NewContext(retries: true);
-            OrderCheckoutOrchestrator recovery = new(recoveryContext, loyalty, payment, Substitute.For<ISeatLockingService>(),
+            OrderCheckoutOrchestrator recovery = new(recoveryContext, loyalty, payment.AsProvider(), Substitute.For<ISeatLockingService>(),
                 gold, Substitute.For<IPublishEndpoint>(), NullLogger<OrderCheckoutOrchestrator>.Instance);
             await recovery.RecoverGoldCheckoutsAsync(TestContext.Current.CancellationToken);
         }
@@ -2809,7 +3005,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
                 if (fault is not null) b.AddInterceptors(fault);
             });
             ServiceProvider provider = services.BuildServiceProvider(); cancellationProviders.Add(provider);
-            return new(provider.GetRequiredService<IServiceScopeFactory>(), payment, loyalty);
+            return new(provider.GetRequiredService<IServiceScopeFactory>(), payment.AsProvider(), loyalty);
         }
 
         public async Task<Seat> AddSeatAsync()

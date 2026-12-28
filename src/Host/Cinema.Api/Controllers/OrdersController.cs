@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Orders.Commands.CancelOrder;
 using Cinema.Application.Orders.Commands.CreateOrder;
 using Cinema.Application.Orders.Commands.StartCheckout;
@@ -31,6 +32,14 @@ public class OrdersController : ApiController
         var result = await Mediator.Send(new StartCheckoutCommand(
             id, request.PaymentToken, request.UseLoyaltyPoints, request.ApplyGoldUpgrade, request.QuoteId, idempotencyKey));
         return HandleResult(result);
+    }
+
+    [HttpPost("{id:guid}/cancel-uncertain-debit")]
+    public async Task<IActionResult> CancelUncertainDebit(Guid id,
+        [FromServices] IOrderCheckoutOrchestrator checkout, CancellationToken ct)
+    {
+        if (UserId == Guid.Empty) return Unauthorized();
+        return HandleResult(await checkout.CancelUncertainDebitAsync(UserId, id, ct));
     }
 
     [HttpGet("{id:guid}/status")]
@@ -82,7 +91,7 @@ public class OrdersController : ApiController
     }
 
     [HttpGet]
-    public async Task<ActionResult<List<OrderDto>>> GetMyOrders(
+    public async Task<ActionResult<OrderHistoryVm>> GetMyOrders(
         [FromQuery] int? limit = null,
         [FromQuery] int? skip = null,
         [FromQuery] string? cursor = null)

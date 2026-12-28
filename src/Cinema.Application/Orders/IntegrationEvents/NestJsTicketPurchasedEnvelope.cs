@@ -23,7 +23,8 @@ public record NestJsTicketPurchasedDto(
     [property: JsonPropertyName("paidAt")] DateTime PaidAt,
     [property: JsonPropertyName("ticketCount")] int? TicketCount = null,
     [property: JsonPropertyName("vipTicketCount")] int? VipTicketCount = null,
-    [property: JsonPropertyName("schemaVersion")] int SchemaVersion = 1
+    [property: JsonPropertyName("schemaVersion")] int SchemaVersion = 1,
+    [property: JsonPropertyName("rewardSnapshotId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RewardSnapshotId = null
 );
 
 public record NestJsTicketPurchasedEvent(

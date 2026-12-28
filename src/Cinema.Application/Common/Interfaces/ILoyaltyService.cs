@@ -1,7 +1,17 @@
 namespace Cinema.Application.Common.Interfaces;
 
+public sealed record RewardPreparation(Guid UserId, Guid OrderId, Guid AttemptId, Guid SessionId,
+    decimal Cash, string Currency, int PointsUsed, string EventType, bool Gold);
+public sealed record RewardTransition(Guid UserId, Guid OrderId, Guid AttemptId, Guid SnapshotId, string Action);
+public sealed record FrozenReward(Guid SnapshotId, string PolicyVersion, DateTime FixedAt, DateTime StartDeadline,
+    string Tier, int RateBps, int PromoBps, int Reward, bool BirthdayEligible, int BirthdayExtra, string State);
+public sealed record RewardDecision(Guid SnapshotId, string State, DateTime? StartedAt);
+
 public interface ILoyaltyService
 {
+    Task<FrozenReward> PrepareRewardAsync(RewardPreparation input, CancellationToken ct);
+    Task<RewardDecision> TransitionRewardAsync(RewardTransition input, CancellationToken ct);
+
     Task<(int Points, string Tier)> GetUserLoyaltyAsync(Guid userId, CancellationToken ct = default);
 
     Task<LoyaltyProfileDto> GetUserLoyaltyProfileAsync(Guid userId, CancellationToken ct = default);

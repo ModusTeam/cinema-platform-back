@@ -58,6 +58,38 @@ public class TicketPurchasedV2Tests
     }
 
     [Fact]
+    public async Task Missing_Snapshot_Does_Not_Infer_Vip_From_Current_Seat()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var context = CreateContext();
+        var (order, _) = await SeedPaidOrderAsync(context, ["VIP", "Standard"], ct);
+        context.Entry(await context.Tickets.FirstAsync(ct)).Property(t => t.SeatClassSnapshot).CurrentValue = null;
+        await context.SaveChangesAsync(ct);
+
+        NestJsTicketPurchasedEvent? sent = null;
+        var endpoint = Substitute.For<ISendEndpoint>();
+        endpoint.Send(Arg.Do<NestJsTicketPurchasedEvent>(e => sent = e), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        var sendProvider = Substitute.For<ISendEndpointProvider>();
+        sendProvider.GetSendEndpoint(new Uri("queue:loyalty_ticket_purchased")).Returns(endpoint);
+
+        var handler = new OrderPaidIntegrationEventHandler(
+            Substitute.For<IPublishEndpoint>(),
+            sendProvider,
+            context,
+            Options.Create(new FrontendSettings { BaseUrl = "https://cinema.test", TicketDownloadPath = "tickets/{0}" }),
+            NullLogger<OrderPaidIntegrationEventHandler>.Instance);
+
+        await handler.Handle(new OrderPaidEvent(order), ct);
+
+        sent.Should().NotBeNull();
+        sent!.Pattern.Should().Be("TicketPurchased");
+        sent!.Data.SchemaVersion.Should().Be(1);
+        sent.Data.TicketCount.Should().BeNull();
+        sent.Data.VipTicketCount.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Ticket_SeatClassSnapshot_Remains_Immutable_If_Hall_SeatType_Changes_After_Reservation()
     {
         var ct = TestContext.Current.CancellationToken;

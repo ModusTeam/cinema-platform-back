@@ -6,6 +6,7 @@ public sealed class CheckoutPolicyOptions
 {
     public const string SectionName = "CheckoutPolicy";
 
+    public bool PrepareRewardSnapshots { get; set; }
     public int? LatePaymentGraceMinutes { get; set; } = CheckoutGracePolicy.DefaultGraceMinutes;
     public string PolicyVersion { get; set; } = CheckoutGracePolicy.DefaultPolicyVersion;
 

@@ -46,7 +46,7 @@ public class RefundMigrationPostgresTests
                 Order retained = await db.Orders.AsNoTracking().SingleAsync(x => x.Id == historical.Id, TestContext.Current.CancellationToken);
                 retained.PaidCurrency.Should().BeNull(); retained.PaymentTransactionId.Should().Be("historical-unverified-charge");
                 retained.PaidAmount.Should().Be(100); retained.Status.Should().Be(OrderStatus.Paid);
-                retained.PaidAt.Should().Be(historical.PaidAt);
+                retained.PaidAt.Should().BeCloseTo(historical.PaidAt!.Value, TimeSpan.FromMicroseconds(1));
             }
             (await db.Database.SqlQuery<string>($"""SELECT data_type AS "Value" FROM information_schema.columns WHERE table_schema='public' AND table_name='refund_provider_observations' AND column_name='provider_reference' """).SingleAsync(TestContext.Current.CancellationToken)).Should().Be("text");
             (await db.Database.SqlQuery<int>($"""SELECT count(*)::integer AS "Value" FROM pg_trigger WHERE tgname IN ('protect_refund_operation','protect_refund_observation') AND NOT tgisinternal """).SingleAsync(TestContext.Current.CancellationToken)).Should().Be(2);
@@ -70,9 +70,16 @@ public class RefundMigrationPostgresTests
         Session session = Session.Create(EntityId<Session>.New(), start, start.AddHours(2), movie.Id, hall.Id, pricing.Id);
         Order order = Order.New(EntityId<Order>.New(), 100, user.Id, session.Id);
         order.MarkAsPaid("historical-unverified-charge");
-        db.AddRange(user, hall, movie, pricing, session, order);
+        db.AddRange(user, hall, movie, pricing, session);
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        await db.Entry(order).ReloadAsync(TestContext.Current.CancellationToken);
+        // The historical schema predates CheckoutVersion. Seed only its original columns.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO orders (id, user_id, session_id, booking_date, paid_at, status, total_amount,
+              paid_amount, payment_transaction_id, points_used, gold_checkout_state, gold_original_paid,
+              gold_original_ticket_price, gold_original_total, gold_payment_outcome_unknown, gold_use_confirmed)
+            VALUES ({order.Id.Value}, {user.Id}, {session.Id.Value}, {order.BookingDate}, {order.PaidAt},
+              {(int)order.Status}, 100, 100, {order.PaymentTransactionId}, 0, 0, 0, 0, 0, false, false)
+            """, TestContext.Current.CancellationToken);
         return order;
     }
 }

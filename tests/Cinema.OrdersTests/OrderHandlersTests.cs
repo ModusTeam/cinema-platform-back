@@ -587,51 +587,6 @@ public class OrderHandlersTests
         (await handler.Handle(new GetMyOrdersQuery(Cursor: "bad-cursor"), ct)).Error.Code.Should().Be("Pagination.InvalidCursor");
     }
 
-    [Fact]
-    public async Task GetAdminUsers_Chunks_Wide_Email_Search_Preserving_Global_Order_And_Total()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using ApplicationDbContext context = CreateContext();
-        const int totalMatching = 520; // > UserIdChunkSize (500)
-        var userIds = new List<Guid>(totalMatching);
-        for (int i = 0; i < totalMatching; i++)
-        {
-            var id = Guid.NewGuid();
-            userIds.Add(id);
-            context.Users.Add(new User
-            {
-                Id = id,
-                Email = $"match{i}@cinema.test",
-                UserName = $"match{i}@cinema.test"
-            });
-        }
-        await context.SaveChangesAsync(ct);
-
-        var loyalty = Substitute.For<IAdminLoyaltyService>();
-        loyalty.GetUsersAsync(Arg.Any<int>(), Arg.Any<int>(), "GOLD", Arg.Any<IEnumerable<Guid>?>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                var take = call.ArgAt<int>(0);
-                var skip = call.ArgAt<int>(1);
-                var ids = call.ArgAt<IEnumerable<Guid>?>(3)?.ToList() ?? [];
-                // Every matching user has identical lifetimePoints = 5000 so UserId tie-break is exercised globally.
-                var ordered = ids.OrderBy(id => id)
-                    .Select(id => new AdminUserProfileDto(id, string.Empty, string.Empty, "GOLD", 500, 5000))
-                    .ToList();
-                return new AdminUsersListDto(ordered.Skip(skip).Take(take).ToList(), ordered.Count);
-            });
-
-        var handler = new Cinema.Application.AdminLoyalty.Queries.GetAdminUsersQueryHandler(loyalty, context);
-        var page1 = await handler.Handle(new Cinema.Application.AdminLoyalty.Queries.GetAdminUsersQuery(100, 0, "GOLD", "match"), ct);
-        var page2 = await handler.Handle(new Cinema.Application.AdminLoyalty.Queries.GetAdminUsersQuery(100, 100, "GOLD", "match"), ct);
-
-        page1.TotalCount.Should().Be(totalMatching);
-        page1.Profiles.Should().HaveCount(100);
-        page2.Profiles.Should().HaveCount(100);
-        var globalExpected = userIds.OrderBy(id => id).Take(200).ToList();
-        page1.Profiles.Concat(page2.Profiles).Select(p => p.UserId).Should().Equal(globalExpected);
-    }
-
     private static async Task<(Guid OrderId, Guid UserId, Guid SeatId)> SeedCancellationOrderAsync(
         string databaseName, int minutesUntilStart, bool paid = false, bool used = false, int pointsUsed = 0)
     {

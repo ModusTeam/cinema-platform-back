@@ -35,15 +35,15 @@ public sealed class CompensateGoldLossCommandHandler(
         if (order is null)
             throw new KeyNotFoundException("Order not found for user.");
 
-        bool hasGoldLossEvidence = order.GoldCheckoutState != GoldCheckoutState.None
-            || order.GoldUseConfirmed
-            || order.GoldPaymentOutcomeUnknown
-            || order.GoldTicketId is not null
-            || await context.CheckoutAttempts.AsNoTracking()
-                .AnyAsync(a => a.OrderId == order.Id && a.ApplyGoldUpgrade, ct);
+        bool hasGoldLossEvidence = order.Status == OrderStatus.Failed
+            && order.GoldCheckoutState == GoldCheckoutState.Compensated
+            && order.GoldUseConfirmed && !order.GoldPaymentOutcomeUnknown
+            && await context.CheckoutAttempts.AsNoTracking()
+                .AnyAsync(a => a.OrderId == order.Id && a.ApplyGoldUpgrade && a.IssuanceBlocked
+                    && a.PaymentState == CheckoutPaymentState.TechnicalRefunded, ct);
 
         if (!hasGoldLossEvidence)
-            throw new InvalidOperationException("Order has no recorded GOLD upgrade evidence for manual compensation.");
+            throw new InvalidOperationException("Order has no confirmed technical GOLD loss for manual compensation.");
 
         return await adminLoyaltyService.CompensateGoldLossAsync(
             request.CompensationId.Trim(),

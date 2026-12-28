@@ -16,6 +16,37 @@ public class GrpcLoyaltyService(
     private readonly string _apiKey = loyaltyOptions.Value.ApiKey
         ?? throw new InvalidOperationException("LoyaltySettings:ApiKey is not configured.");
 
+    private static DateTime RewardInstant(string value) =>
+        DateTimeOffset.ParseExact(value, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal).UtcDateTime;
+
+    public async Task<FrozenReward> PrepareRewardAsync(RewardPreparation input, CancellationToken ct)
+    {
+        if (input.Cash < 0 || decimal.Round(input.Cash, 2) != input.Cash)
+            throw new ArgumentOutOfRangeException(nameof(input));
+        var response = await client.PrepareRewardAsync(new PrepareRewardRequest
+        {
+            UserId = input.UserId.ToString(), OrderId = input.OrderId.ToString(), AttemptId = input.AttemptId.ToString(),
+            SessionId = input.SessionId.ToString(), Currency = input.Currency, PointsUsed = input.PointsUsed,
+            CashMinor = (input.Cash * 100m).ToString("0", System.Globalization.CultureInfo.InvariantCulture),
+            EventType = input.EventType, Gold = input.Gold
+        }, headers: BuildMetadata(), deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
+        return new FrozenReward(Guid.Parse(response.SnapshotId), response.PolicyVersion, RewardInstant(response.FixedAt),
+            RewardInstant(response.StartDeadline), response.Tier, response.RateBps, response.PromoBps, response.Reward,
+            response.BirthdayEligible, response.BirthdayExtra, response.State);
+    }
+
+    public async Task<RewardDecision> TransitionRewardAsync(RewardTransition input, CancellationToken ct)
+    {
+        var response = await client.TransitionRewardAsync(new TransitionRewardRequest
+        {
+            UserId = input.UserId.ToString(), OrderId = input.OrderId.ToString(), AttemptId = input.AttemptId.ToString(),
+            SnapshotId = input.SnapshotId.ToString(), Action = input.Action
+        }, headers: BuildMetadata(), deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
+        return new RewardDecision(Guid.Parse(response.SnapshotId), response.State,
+            string.IsNullOrWhiteSpace(response.StartedAt) ? null : RewardInstant(response.StartedAt));
+    }
+
     private Metadata BuildMetadata() => new() { { "x-api-key", _apiKey } };
 
     public async Task<(int Points, string Tier)> GetUserLoyaltyAsync(

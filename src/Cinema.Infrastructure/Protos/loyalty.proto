@@ -61,7 +61,50 @@ enum CheckoutDebitResolutionStatus {
 // Service
 // ─────────────────────────────────────────────────────────────────────────────
 
+message PrepareRewardRequest {
+  string user_id = 1;
+  string order_id = 2;
+  string attempt_id = 3;
+  string session_id = 4;
+  string cash_minor = 5;
+  string currency = 6;
+  int32 points_used = 7;
+  string event_type = 8;
+  bool gold = 9;
+}
+
+message TransitionRewardRequest {
+  string user_id = 1;
+  string order_id = 2;
+  string attempt_id = 3;
+  string snapshot_id = 4;
+  string action = 5;
+}
+
+message PrepareRewardResponse {
+  string snapshot_id = 1;
+  string policy_version = 2;
+  string fixed_at = 3;
+  string start_deadline = 4;
+  string tier = 5;
+  int32 rate_bps = 6;
+  int32 promo_bps = 7;
+  int32 reward = 8;
+  bool birthday_eligible = 9;
+  int32 birthday_extra = 10;
+  string state = 11;
+  string started_at = 12;
+}
+
+message TransitionRewardResponse {
+  string snapshot_id = 1;
+  string state = 2;
+  string started_at = 3;
+}
+
 service LoyaltyService {
+  rpc PrepareReward(PrepareRewardRequest) returns (PrepareRewardResponse);
+  rpc TransitionReward(TransitionRewardRequest) returns (TransitionRewardResponse);
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
   rpc GetFullProfile(GetFullProfileRequest) returns (GetFullProfileResponse);
   rpc GetTransactions(GetTransactionsRequest) returns (GetTransactionsResponse);

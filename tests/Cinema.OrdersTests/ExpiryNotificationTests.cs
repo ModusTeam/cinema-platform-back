@@ -38,7 +38,8 @@ public class ExpiryNotificationTests
         var notificationId = Guid.NewGuid();
         var emailSender = Substitute.For<INotificationEmailSender>();
         var loyalty = Substitute.For<ILoyaltyService>();
-        loyalty.GetUserLoyaltyAsync(userId, Arg.Any<CancellationToken>()).Returns((300, "SILVER"));
+        loyalty.GetUserLoyaltyProfileAsync(userId, Arg.Any<CancellationToken>())
+            .Returns(new LoyaltyProfileDto(300, 300, 300, 1, "SILVER", null, expiresAt.ToString("O"), false, false));
 
         var service = new NotificationDeliveryService(
             context, emailSender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);
@@ -85,8 +86,10 @@ public class ExpiryNotificationTests
         delivered.DeliveredAtUtc.Should().NotBeNull();
     }
 
-    [Fact]
-    public async Task ExpiryDelivery_Skips_Stale_Reminder_When_Balance_Dropped_To_Zero_Or_Expired()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(300)]
+    public async Task ExpiryDelivery_Skips_Zero_Or_Extended_Balance(int balance)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var context = CreateContext();
@@ -97,7 +100,9 @@ public class ExpiryNotificationTests
         var clock = new MutableClock(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
         var emailSender = Substitute.For<INotificationEmailSender>();
         var loyalty = Substitute.For<ILoyaltyService>();
-        loyalty.GetUserLoyaltyAsync(userId, Arg.Any<CancellationToken>()).Returns((0, "BRONZE"));
+        loyalty.GetUserLoyaltyAsync(userId, Arg.Any<CancellationToken>()).Returns((balance, "BRONZE"));
+        loyalty.GetUserLoyaltyProfileAsync(userId, Arg.Any<CancellationToken>())
+            .Returns(new LoyaltyProfileDto(balance, 300, 300, 0, "BRONZE", null, "2027-12-20T10:00:00Z", false, false));
 
         var service = new NotificationDeliveryService(
             context, emailSender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);

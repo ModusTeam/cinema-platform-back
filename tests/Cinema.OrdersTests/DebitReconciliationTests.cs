@@ -138,7 +138,14 @@ public class DebitReconciliationTests
         fixture.Loyalty.RefundPointsAsync(fixture.UserId, 80, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>())
             .Returns((true, ""));
 
+        var refundCommits = new List<OrderStatus>();
+        fixture.Context.SavedChanges += (_, _) =>
+        {
+            if (fixture.Context.CheckoutAttempts.Local.Any(a => a.DebitState == CheckoutDebitState.Refunded))
+                refundCommits.Add(fixture.Context.Orders.Local.Single().Status);
+        };
         (await fixture.CancelUncertainDebitAsync()).IsSuccess.Should().BeTrue();
+        refundCommits.Should().NotBeEmpty().And.OnlyContain(status => status == OrderStatus.Failed);
         await fixture.Loyalty.Received(1).RefundPointsAsync(fixture.UserId, 80, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>());
         await fixture.Payment.DidNotReceiveWithAnyArgs().ProcessPaymentAsync(default, default!, default!, ct);
 
@@ -162,6 +169,13 @@ public class DebitReconciliationTests
         fixture.Payment.ProcessPaymentAsync(125m, "UAH", "token", Arg.Any<CancellationToken>())
             .Returns(PaymentResult.Failure("declined"));
 
+        var committedDeclines = new List<CheckoutDebitState>();
+        fixture.Context.SavedChanges += (_, _) =>
+        {
+            var attempt = fixture.Context.CheckoutAttempts.Local.SingleOrDefault();
+            if (attempt?.PaymentState == CheckoutPaymentState.Declined)
+                committedDeclines.Add(attempt.DebitState);
+        };
         bool refundIntentPersistedBeforeRpc = false;
         fixture.Loyalty.RefundPointsAsync(fixture.UserId, 75, fixture.Order.Id.Value, refundKey, Arg.Any<CancellationToken>())
             .Returns(async _ =>
@@ -175,6 +189,7 @@ public class DebitReconciliationTests
 
         var declined = await fixture.CheckoutAsync(usePoints: true);
         declined.Error.Code.Should().Be("Payment.Failed");
+        committedDeclines.First().Should().Be(CheckoutDebitState.RefundPending);
         refundIntentPersistedBeforeRpc.Should().BeTrue();
 
         fixture.Context.ChangeTracker.Clear();
@@ -277,7 +292,7 @@ public class DebitReconciliationTests
         public Task<Result<Guid>> CheckoutAsync(bool gold = false, bool usePoints = false, string? idempotencyKey = null)
         {
             var orchestrator = new OrderCheckoutOrchestrator(
-                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             return orchestrator.ProcessCheckoutAsync(
                 UserId, Order.Id.Value, gold, usePoints, "token",
@@ -287,7 +302,7 @@ public class DebitReconciliationTests
         public Task<Result<Guid>> CancelUncertainDebitAsync()
         {
             var orchestrator = new OrderCheckoutOrchestrator(
-                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             return orchestrator.CancelUncertainDebitAsync(UserId, Order.Id.Value, TestContext.Current.CancellationToken);
         }
@@ -295,7 +310,7 @@ public class DebitReconciliationTests
         public Task RecoverPendingCompensationsAsync()
         {
             var orchestrator = new OrderCheckoutOrchestrator(
-                Context, Loyalty, Payment, Locks, Gold, Publisher,
+                Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             return orchestrator.RecoverPendingCompensationsAsync(TestContext.Current.CancellationToken);
         }

@@ -14,7 +14,8 @@ public sealed class NotificationDeliveryConfiguration : IEntityTypeConfiguration
         builder.Property(x => x.Channel).IsRequired().HasMaxLength(32);
         builder.Property(x => x.Type).IsRequired().HasMaxLength(64);
         builder.Property(x => x.PayloadJson).IsRequired();
-        builder.Property(x => x.Status).HasConversion<int>();
+        builder.Property(x => x.Status).HasConversion<int>().IsConcurrencyToken();
+        builder.Property(x => x.OwnerVersion).IsConcurrencyToken();
         builder.Property(x => x.LastError).HasMaxLength(512);
 
         // D7: stable deduplication per logical notificationId and channel.

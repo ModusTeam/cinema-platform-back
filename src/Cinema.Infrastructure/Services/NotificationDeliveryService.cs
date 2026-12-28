@@ -109,8 +109,22 @@ public sealed class NotificationDeliveryService(
     {
         var delivery = await context.NotificationDeliveries.SingleOrDefaultAsync(x => x.Id == deliveryId, ct);
         if (delivery is null || !delivery.RequeueFromQuarantine(UtcNow())) return false;
-        await context.SaveChangesAsync(ct);
+        if (!await SaveOwnedAsync(delivery, ct)) return false;
         return await ProcessSingleAsync(deliveryId, ct);
+    }
+
+    private async Task<bool> SaveOwnedAsync(NotificationDelivery delivery, CancellationToken ct)
+    {
+        try
+        {
+            await context.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count == 1 && ex.Entries[0].Entity == delivery)
+        {
+            await ex.Entries[0].ReloadAsync(ct);
+            return false;
+        }
     }
 
     private async Task<bool> ProcessSingleAsync(Guid deliveryId, CancellationToken ct)
@@ -122,18 +136,17 @@ public sealed class NotificationDeliveryService(
         var claimTime = UtcNow();
         if (!delivery.TryClaim(leaseToken, claimTime, LeaseDuration)) return false;
         int ownerVersion = delivery.OwnerVersion;
-        await context.SaveChangesAsync(ct);
+        if (!await SaveOwnedAsync(delivery, ct)) return false;
 
         try
         {
             if (delivery.Type == "loyalty.points_expiring" && delivery.Channel == "email")
             {
-                await ExecutePointsExpiringEmailAsync(delivery, leaseToken, ownerVersion, ct);
-                return true;
+                return await ExecutePointsExpiringEmailAsync(delivery, leaseToken, ownerVersion, ct);
             }
 
             delivery.RecordFailure(leaseToken, ownerVersion, $"Unsupported notification type/channel: {delivery.Type}/{delivery.Channel}", UtcNow());
-            await context.SaveChangesAsync(CancellationToken.None);
+            await SaveOwnedAsync(delivery, CancellationToken.None);
             return false;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -141,12 +154,12 @@ public sealed class NotificationDeliveryService(
             logger.LogWarning(ex, "Notification delivery {DeliveryId} (attempt {Attempt}/{Max}) failed.",
                 delivery.Id, delivery.Attempts, delivery.MaxAttempts);
             delivery.RecordFailure(leaseToken, ownerVersion, ex.Message, UtcNow());
-            await context.SaveChangesAsync(CancellationToken.None);
+            await SaveOwnedAsync(delivery, CancellationToken.None);
             return false;
         }
     }
 
-    private async Task ExecutePointsExpiringEmailAsync(
+    private async Task<bool> ExecutePointsExpiringEmailAsync(
         NotificationDelivery delivery,
         Guid leaseToken,
         int ownerVersion,
@@ -159,17 +172,18 @@ public sealed class NotificationDeliveryService(
         if (payload.ExpiresAt <= now)
         {
             delivery.MarkSkippedStale(leaseToken, ownerVersion, "Points expiry deadline already passed.", now);
-            await context.SaveChangesAsync(ct);
-            return;
+            return await SaveOwnedAsync(delivery, ct);
         }
 
         // D7 relevance check: verify current available balance before sending reminder.
-        var (currentPoints, _) = await loyaltyService.GetUserLoyaltyAsync(delivery.UserId, ct);
-        if (currentPoints <= 0)
+        var profile = await loyaltyService.GetUserLoyaltyProfileAsync(delivery.UserId, ct);
+        int currentPoints = profile.Balance;
+        if (currentPoints <= 0 || !DateTimeOffset.TryParse(profile.BalanceExpiresAt,
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var expiry)
+            || expiry.UtcDateTime != payload.ExpiresAt || payload.ExpiresAt <= UtcNow())
         {
-            delivery.MarkSkippedStale(leaseToken, ownerVersion, "User currently has 0 available loyalty points.", UtcNow());
-            await context.SaveChangesAsync(ct);
-            return;
+            delivery.MarkSkippedStale(leaseToken, ownerVersion, "Balance is empty or its expiry changed.", UtcNow());
+            return await SaveOwnedAsync(delivery, ct);
         }
 
         var user = await context.Users.AsNoTracking()
@@ -177,8 +191,7 @@ public sealed class NotificationDeliveryService(
         if (user is null || string.IsNullOrWhiteSpace(user.Email))
         {
             delivery.MarkSkippedStale(leaseToken, ownerVersion, "User not found or has no email address.", UtcNow());
-            await context.SaveChangesAsync(ct);
-            return;
+            return await SaveOwnedAsync(delivery, ct);
         }
 
         int pointsToDisplay = Math.Min(payload.Points, currentPoints);
@@ -192,13 +205,14 @@ public sealed class NotificationDeliveryService(
             Ваш кінотеатр.
             """;
 
-        await emailSender.SendAsync(user.Email, subject, body, ct);
+        var beforeSend = UtcNow();
+        if (payload.ExpiresAt <= beforeSend || !await context.NotificationDeliveries.AsNoTracking()
+                .AnyAsync(x => x.Id == delivery.Id && x.LeaseToken == leaseToken &&
+                    x.OwnerVersion == ownerVersion && x.LeaseExpiresAtUtc > beforeSend, ct))
+            return false;
 
-        // Re-verify owner fencing before marking Delivered.
-        var current = await context.NotificationDeliveries.SingleOrDefaultAsync(x => x.Id == delivery.Id, CancellationToken.None);
-        if (current is not null && current.MarkDelivered(leaseToken, ownerVersion, UtcNow()))
-        {
-            await context.SaveChangesAsync(CancellationToken.None);
-        }
+        await emailSender.SendAsync(user.Email, subject, body, ct);
+        return delivery.MarkDelivered(leaseToken, ownerVersion, UtcNow())
+            && await SaveOwnedAsync(delivery, CancellationToken.None);
     }
 }

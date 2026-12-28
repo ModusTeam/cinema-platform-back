@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify approved CinemaLoyalty proto
         run: |
-          tr -d '\r' < src/Cinema.Infrastructure/Protos/loyalty.proto | sha256sum | grep '^4394217ef40b2ba62cfa5d165daadccc635dfa08edeff034771eb3dd39d76dee '
+          tr -d '\r' < src/Cinema.Infrastructure/Protos/loyalty.proto | sha256sum | grep '^0c46f8696196683c51af828507bea23f42acc740845e4749c44209fd867037ce '
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x

@@ -44,12 +44,14 @@ public class GetMyOrdersQueryHandler(
         int take = request.Limit ?? DefaultPageLimit;
         int skip = cursorTime.HasValue ? 0 : (request.Skip ?? 0);
 
-        var activeOrders = await context.Orders
+        var activeBase = context.Orders
             .AsNoTracking()
             .IgnoreQueryFilters()
             .Where(o => o.UserId == userId)
             .Where(o => o.Session!.StartTime > now)
-            .Where(o => o.Status != OrderStatus.Cancelled && o.Status != OrderStatus.Failed && o.Status != OrderStatus.Expired)
+            .Where(o => o.Status != OrderStatus.Cancelled && o.Status != OrderStatus.Failed && o.Status != OrderStatus.Expired);
+        int totalActiveCount = await activeBase.CountAsync(ct);
+        var activeOrders = await activeBase
             .OrderBy(o => o.Session!.StartTime)
             .ThenBy(o => o.Id)
             .Take(MaxPageLimit)
@@ -99,6 +101,7 @@ public class GetMyOrdersQueryHandler(
         return Result.Success(new OrderHistoryVm
         {
             ActiveOrders = activeOrders,
+            TotalActiveCount = totalActiveCount,
             PastOrders = pastOrders,
             TotalPastCount = totalPastCount,
             NextPastCursor = nextPastCursor
@@ -114,7 +117,7 @@ public class GetMyOrdersQueryHandler(
         orderId = default;
         var parts = cursor.Split(':');
         if (parts.Length != 3 || parts[0] != "v1") return false;
-        if (!long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks) || ticks < 0)
+        if (!long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks) || ticks < 0 || ticks > DateTime.MaxValue.Ticks)
             return false;
         if (!Guid.TryParseExact(parts[2], "D", out orderId)) return false;
         sessionStartUtc = new DateTime(ticks, DateTimeKind.Utc);

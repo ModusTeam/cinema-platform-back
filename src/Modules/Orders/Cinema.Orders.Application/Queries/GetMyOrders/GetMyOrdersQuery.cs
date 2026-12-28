@@ -10,6 +10,7 @@ public class OrderHistoryVm
 {
     public List<OrderDto> ActiveOrders { get; set; } = new();
     public List<OrderDto> PastOrders { get; set; } = new();
+    public int TotalActiveCount { get; set; }
     public int TotalPastCount { get; set; }
     public string? NextPastCursor { get; set; }
 }

@@ -45,12 +45,15 @@ public sealed class CheckoutAttempt
     public string? IdempotencyKey { get; private set; }
     public Guid? QuoteId { get; private set; }
     public string? FailureCode { get; private set; }
+    public string? FailureDescription { get; private set; }
+    public string? FailurePreviewJson { get; private set; }
     public int? DebitPoints { get; private set; }
     public string? DebitKey { get; private set; }
     public CheckoutDebitState DebitState { get; private set; }
     public string? RefundKey { get; private set; }
     public decimal? AmountToPay { get; private set; }
     public string? ChargeCurrency { get; private set; }
+    public int PaymentRecoveryAttempts { get; private set; }
     public int CompensationAttempts { get; private set; }
     public DateTime? NextRecoveryAtUtc { get; private set; }
     public string? LastCompensationError { get; private set; }
@@ -58,6 +61,10 @@ public sealed class CheckoutAttempt
     public string PolicyVersion { get; private set; } = CheckoutGracePolicy.DefaultPolicyVersion;
     public DateTime? PaymentStartedAtUtc { get; private set; }
     public bool IssuanceBlocked { get; private set; }
+    public Guid? RewardSnapshotId { get; private set; }
+    public string? RewardSnapshotJson { get; private set; }
+    public DateTime? RewardStartedAtUtc { get; private set; }
+    public bool RewardReleased { get; private set; }
     public string? PaymentKey { get; private set; }
     public string? ProviderPaymentId { get; private set; }
     public CheckoutPaymentState PaymentState { get; private set; }
@@ -105,6 +112,31 @@ public sealed class CheckoutAttempt
         PaymentStartedAtUtc ??= startedAtUtc;
     }
 
+    public void FreezeReward(Order order, Guid snapshotId, string json)
+    {
+        VerifyOwner(order);
+        if (RewardSnapshotId != null || PaymentState != CheckoutPaymentState.None)
+            throw new DomainException("Reward preparation already completed.");
+        RewardSnapshotId = snapshotId;
+        RewardSnapshotJson = json;
+    }
+
+    public void StartReward(Order order, DateTime startedAt)
+    {
+        VerifyOwner(order);
+        if (RewardReleased || RewardSnapshotId is null || RewardStartedAtUtc != null)
+            throw new DomainException("Invalid reward start.");
+        RewardStartedAtUtc = startedAt;
+    }
+
+    public void ConfirmRewardRelease(Guid snapshotId)
+    {
+        if (RewardSnapshotId != snapshotId ||
+            PaymentState is not (CheckoutPaymentState.Declined or CheckoutPaymentState.TechnicalRefunded))
+            throw new DomainException("Reward release requires a terminal failed attempt.");
+        RewardReleased = true;
+    }
+
     public void BeginPaymentDispatch(Order order, string paymentKey, decimal amountToPay, string currency, DateTime startedAtUtc)
     {
         VerifyOwner(order);
@@ -121,12 +153,16 @@ public sealed class CheckoutAttempt
         VerifyOwner(order);
         ProviderPaymentId = providerPaymentId;
         PaymentState = CheckoutPaymentState.Succeeded;
+        PaymentRecoveryAttempts = 0;
+        NextRecoveryAtUtc = null;
     }
 
-    public void ObservePaymentDeclined(Order order)
+    public void ObservePaymentDeclined(Order order, bool rewardUnavailable = false)
     {
         VerifyOwner(order);
         PaymentState = CheckoutPaymentState.Declined;
+        FailureCode = rewardUnavailable ? "Loyalty.Unavailable" : "Payment.Failed";
+        FailureDescription = rewardUnavailable ? "Reward conditions unavailable. Retry later." : "Payment declined.";
     }
 
     public void ObservePaymentUnknown(Order order)
@@ -140,7 +176,21 @@ public sealed class CheckoutAttempt
         VerifyOwner(order);
         TechnicalRefundKey ??= refundKey;
         PaymentState = CheckoutPaymentState.TechnicalRefundPending;
-        NextRecoveryAtUtc = DateTime.UtcNow;
+        PaymentRecoveryAttempts = 0;
+        NextRecoveryAtUtc = null;
+    }
+
+    public void SchedulePaymentRecovery(Order order, DateTime nowUtc, string? refundId = null)
+    {
+        VerifyOwner(order);
+        if (!string.IsNullOrWhiteSpace(refundId)) ProviderRefundId ??= refundId;
+        if (++PaymentRecoveryAttempts >= MaxCompensationAttempts)
+        {
+            MarkPaymentReconciliationRequired(order, "Payment evidence unresolved after repeated lookups.");
+            return;
+        }
+
+        NextRecoveryAtUtc = nowUtc.AddSeconds(15 * (1 << (PaymentRecoveryAttempts - 1)));
     }
 
     public void ConfirmTechnicalRefunded(Order order, string? providerRefundId)
@@ -160,11 +210,12 @@ public sealed class CheckoutAttempt
         LastCompensationError = error.Length > 500 ? error[..500] : error;
     }
 
-    public void MarkIssuanceBlocked(Order order, string failureCode)
+    public void MarkIssuanceBlocked(Order order, string failureCode, string? description = null)
     {
         VerifyOwner(order);
         IssuanceBlocked = true;
         FailureCode = failureCode;
+        FailureDescription = description;
     }
 
     public void BeginDebit(Order order, int points, string debitKey, decimal amountToPay, string currency)
@@ -251,10 +302,12 @@ public sealed class CheckoutAttempt
         OwnerVersion = order.RenewCheckoutOwnership();
     }
 
-    public void Close(Order order, string? failureCode = null)
+    public void Close(Order order, string? failureCode = null, string? description = null, string? previewJson = null)
     {
         VerifyOwner(order);
-        FailureCode = failureCode;
+        FailureCode ??= failureCode;
+        FailureDescription ??= description;
+        FailurePreviewJson = previewJson;
         ClosedAt = DateTime.UtcNow;
     }
 

@@ -67,7 +67,7 @@ namespace Cinema.Application.AdminLoyalty.Queries
                 // Bounded RPC chunks while preserving global (LifetimePoints DESC, UserId ASC) ordering and exact TotalCount.
                 var merged = new List<AdminUserProfileDto>();
                 int exactTotal = 0;
-                int neededPerChunk = Math.Min(skip + limit, UserIdChunkSize);
+                int neededPerChunk = (int)Math.Min((long)skip + limit, UserIdChunkSize);
 
                 for (int offset = 0; offset < filteredUserIds.Count; offset += UserIdChunkSize)
                 {

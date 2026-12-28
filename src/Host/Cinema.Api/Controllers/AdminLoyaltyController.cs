@@ -65,6 +65,14 @@ namespace Cinema.Api.Controllers.Admin
                 problem.Extensions["traceId"] = HttpContext.TraceIdentifier;
                 return Conflict(problem);
             }
+            catch (ArgumentException)
+            {
+                return BadRequest(new { code = "AdminLoyalty.InvalidAdjustment" });
+            }
+            catch (KeyNotFoundException)
+            {
+                return NotFound(new { code = "AdminLoyalty.ProfileNotFound" });
+            }
         }
 
         [HttpGet("users")]
@@ -78,7 +86,9 @@ namespace Cinema.Api.Controllers.Admin
         [HttpPost("users/{userId}/vip")]
         public async Task<IActionResult> GrantVipStatus(Guid userId, [FromBody] GrantVipRequestDto dto)
         {
-            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "UnknownAdmin";
+            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+            if (string.IsNullOrWhiteSpace(adminId))
+                return Unauthorized();
             var command = new GrantVipStatusCommand(userId, adminId, dto.Reason);
             
             try 
@@ -101,6 +111,10 @@ namespace Cinema.Api.Controllers.Admin
                           ?? User.FindFirst("sub")?.Value;
             if (string.IsNullOrWhiteSpace(adminId))
                 return Unauthorized();
+
+            if (!string.IsNullOrWhiteSpace(dto.CompensationId) && !string.IsNullOrWhiteSpace(idempotencyKey)
+                && !string.Equals(dto.CompensationId.Trim(), idempotencyKey.Trim(), StringComparison.Ordinal))
+                return BadRequest(new { code = "AdminLoyalty.CompensationIdMismatch" });
 
             var compensationId = !string.IsNullOrWhiteSpace(dto.CompensationId)
                 ? dto.CompensationId

@@ -182,7 +182,7 @@ public class TicketNotificationWorkerTests
         }).Build();
         ServiceCollection services = new();
         services.AddLogging();
-        services.AddWebServices(configuration);
+        services.AddWebServices(configuration, "Testing");
         services.AddSingleton(Substitute.For<IHubContext<TicketHub, ITicketClient>>());
         await using ServiceProvider provider = services.BuildServiceProvider();
 

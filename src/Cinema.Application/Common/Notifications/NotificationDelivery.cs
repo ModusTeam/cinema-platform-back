@@ -85,7 +85,7 @@ public sealed class NotificationDelivery
 
     public bool MarkDelivered(Guid leaseToken, int ownerVersion, DateTime nowUtc)
     {
-        if (!Owns(leaseToken, ownerVersion)) return false;
+        if (!Owns(leaseToken, ownerVersion) || LeaseExpiresAtUtc <= nowUtc) return false;
         Status = NotificationDeliveryStatus.Delivered;
         DeliveredAtUtc = nowUtc;
         LeaseToken = null;
@@ -97,7 +97,7 @@ public sealed class NotificationDelivery
 
     public bool MarkSkippedStale(Guid leaseToken, int ownerVersion, string reason, DateTime nowUtc)
     {
-        if (!Owns(leaseToken, ownerVersion)) return false;
+        if (!Owns(leaseToken, ownerVersion) || LeaseExpiresAtUtc <= nowUtc) return false;
         Status = NotificationDeliveryStatus.SkippedStale;
         LeaseToken = null;
         LeaseExpiresAtUtc = null;
@@ -108,7 +108,7 @@ public sealed class NotificationDelivery
 
     public bool RecordFailure(Guid leaseToken, int ownerVersion, string error, DateTime nowUtc)
     {
-        if (!Owns(leaseToken, ownerVersion)) return false;
+        if (!Owns(leaseToken, ownerVersion) || LeaseExpiresAtUtc <= nowUtc) return false;
         LeaseToken = null;
         LeaseExpiresAtUtc = null;
         LastError = Truncate(error);
@@ -131,6 +131,7 @@ public sealed class NotificationDelivery
     public bool RequeueFromQuarantine(DateTime nowUtc)
     {
         if (Status != NotificationDeliveryStatus.Quarantined) return false;
+        OwnerVersion++;
         Status = NotificationDeliveryStatus.Pending;
         Attempts = 0;
         QuarantinedAtUtc = null;

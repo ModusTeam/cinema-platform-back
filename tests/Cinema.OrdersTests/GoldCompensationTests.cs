@@ -84,7 +84,15 @@ public class GoldCompensationTests
         await withoutProof.Should().ThrowAsync<InvalidOperationException>();
         await adminLoyalty.DidNotReceiveWithAnyArgs().CompensateGoldLossAsync(default!, default, default, default!, default, default!, ct);
 
-        // Order with GOLD evidence succeeds.
+        var command = new CompensateGoldLossCommand("comp-1", userId, goldOrder.Id.Value, "admin-1", 170, "Lost Jan quota");
+        Func<Task> unproven = () => handler.Handle(command, ct);
+        await unproven.Should().ThrowAsync<InvalidOperationException>();
+        goldOrder.CompleteGoldCheckout();
+        await context.SaveChangesAsync(ct);
+        await unproven.Should().ThrowAsync<InvalidOperationException>();
+
+        RecordTechnicalLoss(context, goldOrder);
+        await context.SaveChangesAsync(ct);
         var result = await handler.Handle(
             new CompensateGoldLossCommand("comp-1", userId, goldOrder.Id.Value, "admin-1", 170, "Lost Jan quota"), ct);
         result.Balance.Should().Be(370);
@@ -99,7 +107,7 @@ public class GoldCompensationTests
         var userId = Guid.NewGuid();
         var goldOrder = Order.New(EntityId<Order>.New(), 200m, userId, EntityId<Session>.New());
         context.Orders.Add(goldOrder);
-        context.Entry(goldOrder).Property(o => o.GoldCheckoutState).CurrentValue = GoldCheckoutState.Consumed;
+        RecordTechnicalLoss(context, goldOrder);
         await context.SaveChangesAsync(ct);
 
         var adminLoyalty = Substitute.For<IAdminLoyaltyService>();
@@ -115,6 +123,17 @@ public class GoldCompensationTests
         Func<Task> badPoints = () => handler.Handle(
             new CompensateGoldLossCommand("comp-zero", userId, goldOrder.Id.Value, "admin-99", 0, "Lost GOLD"), ct);
         await badPoints.Should().ThrowAsync<ArgumentException>();
+    }
+
+    private static void RecordTechnicalLoss(ApplicationDbContext context, Order goldOrder)
+    {
+        var attempt = CheckoutAttempt.Start(goldOrder, true, false);
+        attempt.MarkIssuanceBlocked(goldOrder, "Order.LatePaymentOutsideGrace");
+        attempt.ConfirmTechnicalRefunded(goldOrder, "refund");
+        context.CheckoutAttempts.Add(attempt);
+        context.Entry(goldOrder).Property(o => o.GoldCheckoutState).CurrentValue = GoldCheckoutState.Compensated;
+        context.Entry(goldOrder).Property(o => o.GoldUseConfirmed).CurrentValue = true;
+        context.Entry(goldOrder).Property(o => o.Status).CurrentValue = OrderStatus.Failed;
     }
 
     private static ApplicationDbContext CreateContext()

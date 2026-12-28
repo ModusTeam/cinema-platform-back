@@ -264,6 +264,9 @@ public partial class RefundAdmissionPostgresTests(PostgresSchemaTemplate templat
         public ApplicationDbContext Context(params IInterceptor[] interceptors) => new(Options(interceptors));
         public RefundOperationStore Store(params IInterceptor[] interceptors) => new(new PooledDbContextFactory<ApplicationDbContext>(Options(interceptors)));
         public PaidOrderCancellation Cancellation(IPaymentService payment, ILoyaltyService loyalty, params IInterceptor[] interceptors)
+            => Cancellation(payment.AsProvider(), loyalty, interceptors);
+
+        public PaidOrderCancellation Cancellation(IPaymentProviderAdapter payment, ILoyaltyService loyalty, params IInterceptor[] interceptors)
         {
             ServiceCollection services = new();
             services.AddDbContext<ApplicationDbContext>(b => b.UseNpgsql(connection, p => { p.UseVector(); p.EnableRetryOnFailure(3); })

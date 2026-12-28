@@ -3,6 +3,8 @@ using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Common.Settings;
 using Cinema.Application.Orders.IntegrationEvents;
 using Cinema.Domain.Events;
+using Cinema.Domain.Entities;
+using System.Text.Json;
 using MassTransit;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -39,7 +41,19 @@ public class OrderPaidIntegrationEventHandler(
 
         var movieTitle  = session?.Movie?.Title ?? "Unknown Movie";
         var sessionDate = session?.StartTime    ?? paidAt;
-        var eventType   = session?.EventType    ?? "STANDARD";
+        var eventType = session?.EventType ?? "STANDARD";
+        var reward = await context.CheckoutAttempts.AsNoTracking()
+            .Where(a => a.OrderId == order.Id && a.RewardSnapshotId != null &&
+                a.PaymentState == CheckoutPaymentState.Succeeded && !a.IssuanceBlocked)
+            .Select(a => new { a.RewardSnapshotId, a.RewardSnapshotJson })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (reward is not null)
+        {
+            using var json = JsonDocument.Parse(reward.RewardSnapshotJson
+                ?? throw new InvalidOperationException("Missing reward preparation."));
+            eventType = json.RootElement.GetProperty("request").GetProperty("EventType").GetString()
+                ?? throw new InvalidOperationException("Missing frozen event type.");
+        }
         string email = user?.Email ?? string.Empty;
         string downloadUrl = string.IsNullOrEmpty(email) ? string.Empty : BuildDownloadUrl(order.Id.Value);
         string userName = user is null ? string.Empty : $"{user.FirstName} {user.LastName}".Trim();
@@ -48,16 +62,13 @@ public class OrderPaidIntegrationEventHandler(
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(t => t.OrderId == order.Id)
-            .Select(t => new
-            {
-                t.SeatClassSnapshot,
-                SeatTypeName = t.Seat != null && t.Seat.SeatType != null ? t.Seat.SeatType.Name : null
-            })
+            .Select(t => t.SeatClassSnapshot)
             .ToListAsync(cancellationToken);
 
-        int? ticketCount = orderTickets.Count > 0 ? orderTickets.Count : null;
+        int? ticketCount = orderTickets.Count > 0 && orderTickets.All(name => !string.IsNullOrWhiteSpace(name))
+            ? orderTickets.Count : null;
         int? vipTicketCount = ticketCount.HasValue
-            ? orderTickets.Count(t => string.Equals(t.SeatClassSnapshot ?? t.SeatTypeName, "VIP", StringComparison.OrdinalIgnoreCase))
+            ? orderTickets.Count(t => string.Equals(t, "VIP", StringComparison.OrdinalIgnoreCase))
             : null;
         int schemaVersion = ticketCount.HasValue ? 2 : 1;
 
@@ -104,7 +115,8 @@ public class OrderPaidIntegrationEventHandler(
                     PaidAt:         paidAt,
                     TicketCount:    ticketCount,
                     VipTicketCount: vipTicketCount,
-                    SchemaVersion:  schemaVersion)),
+                    SchemaVersion:  schemaVersion,
+                    RewardSnapshotId: reward?.RewardSnapshotId)),
                 cancellationToken);
 
             logger.LogInformation("Order {OrderId} published to RabbitMQ.", order.Id);

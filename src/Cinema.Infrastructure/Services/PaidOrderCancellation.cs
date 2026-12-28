@@ -3,7 +3,6 @@ using System.Data.Common;
 using System.Text.Json;
 using Cinema.Application.Common.Contracts;
 using Cinema.Application.Common.Interfaces;
-using Cinema.Application.Common.Models.Payments;
 using Cinema.Application.Common.Utils;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
@@ -21,7 +20,7 @@ namespace Cinema.Infrastructure.Services;
 // Each database phase owns a real DI scope, including its context, interceptor,
 // publisher and outbox. No failed context or deferred notifications are reused.
 public sealed class PaidOrderCancellation(
-    IServiceScopeFactory scopes, IPaymentService payment, ILoyaltyService loyalty) : IPaidOrderCancellation
+    IServiceScopeFactory scopes, IPaymentProviderAdapter payment, ILoyaltyService loyalty) : IPaidOrderCancellation
 {
     private const string Reconciliation = "Payment.RefundReconciliationRequired";
 
@@ -50,15 +49,16 @@ public sealed class PaidOrderCancellation(
             bool acquired = await UpdateAt(claim.Id, (op, now) => op.TryAcquire(token, now), ct);
             if (!acquired) return Fail("Order.Busy", "Cancellation is already being processed. Retry later.");
             claim = (await Read(claim.Id, ct))!;
-            if (claim.MoneyState == CancellationStepState.Unknown)
-                return await Release(claim.Id, token, Reconciliation);
-            if (claim.MoneyState == CancellationStepState.Ready)
+            if (claim.MoneyState is CancellationStepState.Ready or CancellationStepState.Unknown)
             {
                 if (claim.PaidCurrency is null || string.IsNullOrWhiteSpace(claim.ChargeReference))
                     return await Release(claim.Id, token, "Order.CurrencyReconciliationRequired");
                 ct.ThrowIfCancellationRequested();
-                await Update(claim.Id, op => { op.BeginMoney(token); return true; }, ct);
-                PaymentResult? result = null;
+                bool lookup = claim.MoneyState == CancellationStepState.Unknown;
+                if (!lookup)
+                    await Update(claim.Id, op => { op.BeginMoney(token); return true; }, ct);
+                string key = $"cancel-{claim.Id:N}";
+                RefundProviderResult? result = null;
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -66,12 +66,18 @@ public sealed class PaidOrderCancellation(
                     {
                         // The adapter must honor its bounded cancellation token.
                         // Await its actual outcome: cancellation cannot undo money.
-                        result = await payment.RefundPaymentAsync(claim.ChargeReference, timeout.Token);
+                        result = lookup
+                            ? await payment.GetRefundStatusAsync(new GetRefundStatusRequest(claim.Id, key, null,
+                                claim.ChargeReference, claim.PaidAmount, claim.PaidCurrency), timeout.Token)
+                            : await payment.CreateRefundAsync(new CreateRefundProviderRequest(claim.Id, key,
+                                claim.ChargeReference, claim.PaidAmount, claim.PaidCurrency), timeout.Token);
                     }
-                    catch (Exception) { /* No legacy lookup or definitive decline evidence. */ }
+                    catch (Exception) { /* Retain Unknown for lookup. Never infer a refund from timeout. */ }
                 }
-                string? reference = result?.IsSuccess == true && !string.IsNullOrWhiteSpace(result.TransactionId)
-                    ? result.TransactionId : null;
+                string? reference = result?.Status == PaymentProviderStatus.Succeeded &&
+                    !string.IsNullOrWhiteSpace(result.ProviderRefundId) &&
+                    result.Amount == claim.PaidAmount && result.Currency == claim.PaidCurrency
+                    ? result.ProviderRefundId : null;
                 using var persistence = PersistenceTimeout();
                 try { await Update(claim.Id, op => { op.ObserveMoney(reference); return true; }, persistence.Token); }
                 catch
