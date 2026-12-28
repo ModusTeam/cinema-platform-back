@@ -11,12 +11,16 @@ namespace Cinema.Application.Common.Interfaces;
 
 public interface IApplicationDbContext
 {
+    DbSet<CinemaVenue> Cinemas { get; }
     DbSet<Hall> Halls { get; }
     DbSet<Seat> Seats { get; }
     DbSet<SeatType> SeatTypes { get; }
     DbSet<Session> Sessions { get; }
     DbSet<Movie> Movies { get; }
     DbSet<Genre> Genres { get; }
+    DbSet<Country> Countries { get; }
+    DbSet<MovieCountry> MovieCountries { get; }
+    DbSet<Language> Languages { get; }
     DbSet<PricingItem> PricingItems { get; }
     DbSet<Order> Orders { get; }
     DbSet<CheckoutAttempt> CheckoutAttempts { get; }

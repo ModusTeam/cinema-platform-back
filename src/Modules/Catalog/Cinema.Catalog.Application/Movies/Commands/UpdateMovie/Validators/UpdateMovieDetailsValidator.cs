@@ -17,6 +17,9 @@ public sealed class UpdateMovieDetailsValidator : AbstractValidator<UpdateMovieD
             .WithMessage("Rating must be between 0 and 10 with at most two decimal places.");
         RuleFor(x => x.ReleaseYear).InclusiveBetween(MovieConstants.EarliestReleaseYear, DateTime.UtcNow.Year + 10).When(x => x.ReleaseYear.HasValue);
         RuleFor(x => x.GenreIds).Must(MovieInputRules.ValidGenreIds);
+        RuleFor(x => x.CountryIds).Must(MovieInputRules.ValidCountryIds);
+        RuleFor(x => x.OriginalLanguageId).Must(id => id is null || id.Value != Guid.Empty);
+        RuleFor(x => x.OriginalTitle).MaximumLength(MovieConstants.MaxTitleLength).When(x => x.OriginalTitle is not null);
         RuleFor(x => x.AgeRestriction).Must(MovieInputRules.ValidAgeRestriction);
         RuleFor(x => x.Cast).Must(MovieInputRules.ValidCast);
     }

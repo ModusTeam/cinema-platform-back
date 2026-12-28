@@ -17,6 +17,10 @@ public class CreateMovieCommandHandler(IApplicationDbContext context, IBackgroun
     {
         var genres = await references.ResolveGenresAsync(request.GenreIds, ct);
         if (genres.IsFailure) return Result.Failure<Guid>(genres.Error);
+        var countries = await references.ResolveCountriesAsync(request.CountryIds, ct);
+        if (countries.IsFailure) return Result.Failure<Guid>(countries.Error);
+        var originalLanguage = await references.ResolveLanguageAsync(request.OriginalLanguageId, ct);
+        if (originalLanguage.IsFailure) return Result.Failure<Guid>(originalLanguage.Error);
         Result images = await references.ValidateImagesAsync(request.Poster, request.Backdrop, ct);
         if (images.IsFailure) return Result.Failure<Guid>(images.Error);
 
@@ -25,7 +29,8 @@ public class CreateMovieCommandHandler(IApplicationDbContext context, IBackgroun
             request.Description,
             request.DurationMinutes,
             request.ReleaseYear,
-            request.Status, request.Rating, request.AgeRestriction, request.TrailerUrl
+            request.Status, request.Rating, request.AgeRestriction, request.TrailerUrl,
+            request.OriginalTitle, originalLanguage.Value?.Id
         );
 
         movie.SetPoster(request.Poster?.SecureUrl, request.Poster?.PublicId);
@@ -33,6 +38,7 @@ public class CreateMovieCommandHandler(IApplicationDbContext context, IBackgroun
         if (request.Cast is not null)
             movie.SetCast(request.Cast.Select(member => new MovieCastMember { Name = member.Name.Trim(), Role = member.Role?.Trim() }));
         foreach (Genre genre in genres.Value) movie.AddGenre(genre);
+        foreach (Country country in countries.Value) movie.AddCountry(country);
 
         context.Movies.Add(movie);
         await context.SaveChangesAsync(ct);

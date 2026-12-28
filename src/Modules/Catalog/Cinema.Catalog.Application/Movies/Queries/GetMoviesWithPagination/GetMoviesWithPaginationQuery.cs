@@ -42,7 +42,10 @@ public class GetMoviesWithPaginationQueryHandler(IApplicationDbContext context)
 
         var queryWithGenres = orderedQuery
             .Include(m => m.MovieGenres)
-                .ThenInclude(mg => mg.Genre);
+                .ThenInclude(mg => mg.Genre)
+            .Include(m => m.MovieCountries)
+                .ThenInclude(mc => mc.Country)
+            .Include(m => m.OriginalLanguage);
 
         var pagedList = await PaginatedList<Movie>.CreateAsync(
             queryWithGenres.AsSplitQuery(), 

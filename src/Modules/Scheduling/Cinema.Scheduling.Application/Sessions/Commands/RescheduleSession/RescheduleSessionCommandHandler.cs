@@ -37,9 +37,30 @@ public class RescheduleSessionCommandHandler(
                 "Cannot reschedule session because tickets have already been sold."));
         }
 
+        EntityId<Hall>? newHallId = null;
+        if (request.NewHallId.HasValue && request.NewHallId.Value != session.HallId.Value)
+        {
+            if (request.NewHallId.Value == Guid.Empty)
+                return Result.Failure(new Error("Session.HallNotFound", "Target hall ID cannot be empty."));
+
+            newHallId = new EntityId<Hall>(request.NewHallId.Value);
+            bool hallActive = await context.Halls.AnyAsync(h => h.Id == newHallId.Value && h.IsActive, ct);
+            if (!hallActive)
+                return Result.Failure(new Error("Session.HallNotFound", "Target hall not found or inactive."));
+
+            if (session.FormatTechnologyId.HasValue)
+            {
+                bool targetSupportsFormat = await context.HallTechnologies.AnyAsync(
+                    ht => ht.HallId == newHallId.Value && ht.TechnologyId == session.FormatTechnologyId.Value, ct);
+                if (!targetSupportsFormat)
+                    return Result.Failure(new Error("Session.FormatNotSupportedByHall",
+                        "Target hall does not support the session's screening format."));
+            }
+        }
+
         try
         {
-            await schedulingService.RescheduleSessionAsync(session, request.NewStartTime, ct);
+            await schedulingService.RescheduleSessionAsync(session, request.NewStartTime, ct, newHallId);
             await context.SaveChangesAsync(ct);
             
             return Result.Success();
@@ -57,5 +78,5 @@ public class RescheduleSessionCommandHandler(
             }
             return Result.Failure(new Error("Session.UpdateFailed", ex.Message));
         }
-    }, ct);
+    }, ct, additionalHallId: request.NewHallId);
 }

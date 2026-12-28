@@ -10,5 +10,8 @@ public record MovieListDto(
     string? BackdropUrl,
     List<string> Genres,
     int Status,
-    string? AgeRestriction
+    string? AgeRestriction,
+    string? OriginalTitle = null,
+    string? OriginalLanguageCode = null,
+    List<string>? Countries = null
 );

@@ -19,6 +19,7 @@ public class GetHallByIdQueryHandler(IApplicationDbContext context)
         var hall = await context.Halls
             .AsNoTracking()
             .AsSplitQuery()
+            .Include(h => h.Cinema)
             .Include(h => h.Seats).ThenInclude(s => s.SeatType) 
             .Include(h => h.Technologies).ThenInclude(ht => ht.Technology)
             .FirstOrDefaultAsync(h => h.Id == hallId, ct);

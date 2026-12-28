@@ -17,6 +17,7 @@ public class TechnologyConfiguration : IEntityTypeConfiguration<Technology>
         builder.Property(x => x.Name)
             .IsRequired()
             .HasMaxLength(100);
+        builder.HasIndex(x => x.Name).IsUnique();
 
         builder.Property(x => x.Type)
             .IsRequired()

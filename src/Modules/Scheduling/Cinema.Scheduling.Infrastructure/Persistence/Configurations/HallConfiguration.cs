@@ -16,9 +16,31 @@ public class HallConfiguration : IEntityTypeConfiguration<Hall>
         builder.Property(x => x.Name)
             .IsRequired()
             .HasMaxLength(100);
-        
+
+        builder.Property(x => x.CinemaId)
+            .HasConversion(
+                x => x.HasValue ? x.Value.Value : (Guid?)null,
+                x => x.HasValue ? new EntityId<CinemaVenue>(x.Value) : null);
+
+        builder.HasOne(x => x.Cinema)
+            .WithMany(c => c.Halls)
+            .HasForeignKey(x => x.CinemaId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // S3 #7: hall name is unique within a cinema; legacy unattached halls remain unique by active name.
+        builder.HasIndex(x => new { x.CinemaId, x.Name })
+            .IsUnique()
+            .HasFilter("cinema_id IS NOT NULL AND is_active = true")
+            .HasDatabaseName("ix_halls_cinema_id_name");
+
         builder.HasIndex(x => x.Name)
-            .IsUnique();
+            .IsUnique()
+            .HasFilter("cinema_id IS NULL AND is_active = true")
+            .HasDatabaseName("ix_halls_name_legacy");
+
+        builder.Property(x => x.PhysicalCapacity)
+            .IsRequired()
+            .HasDefaultValue(0);
         
         builder.Property(x => x.TotalCapacity)
             .IsRequired();

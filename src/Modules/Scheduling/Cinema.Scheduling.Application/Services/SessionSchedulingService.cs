@@ -19,7 +19,11 @@ public class SessionSchedulingService(
         DateTime startTime,
         int cleaningTimeMinutes,
         CancellationToken ct,
-        bool isLoyaltyPaymentAllowed = true)
+        bool isLoyaltyPaymentAllowed = true,
+        string eventType = "STANDARD",
+        EntityId<Technology>? formatTechnologyId = null,
+        EntityId<Language>? audioLanguageId = null,
+        EntityId<Language>? subtitleLanguageId = null)
     {
         var durationMinutes = await movieProvider.GetDurationMinutesAsync(movieId, ct);
         if (durationMinutes == null)
@@ -38,18 +42,30 @@ public class SessionSchedulingService(
             hallId,
             pricingId,
             isLoyaltyPaymentAllowed,
-            occupancyEndTime: occupyEndTime
+            eventType,
+            occupancyEndTime: occupyEndTime,
+            formatTechnologyId: formatTechnologyId,
+            audioLanguageId: audioLanguageId,
+            subtitleLanguageId: subtitleLanguageId
         );
     }
 
-    public async Task RescheduleSessionAsync(Session session, DateTime newStartTime, CancellationToken ct)
+    public async Task RescheduleSessionAsync(
+        Session session,
+        DateTime newStartTime,
+        CancellationToken ct,
+        EntityId<Hall>? newHallId = null)
     {
         DateTime? newEndTime = session.EndTime is { } end
             ? newStartTime.Add(end - session.StartTime)
             : null;
         DateTime newOccupancyEndTime = newStartTime.Add(session.OccupancyEndTime - session.StartTime);
+        var targetHallId = newHallId ?? session.HallId;
         
-        await ValidateSessionOverlapAsync(session.HallId, newStartTime, newOccupancyEndTime, session.Id, ct);
+        await ValidateSessionOverlapAsync(targetHallId, newStartTime, newOccupancyEndTime, session.Id, ct);
+
+        if (newHallId.HasValue && newHallId.Value != session.HallId)
+            session.ChangeHall(newHallId.Value);
 
         session.Reschedule(newStartTime, newEndTime, newOccupancyEndTime);
     }

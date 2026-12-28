@@ -15,6 +15,12 @@ public sealed class CreateMovieCommandValidator : AbstractValidator<CreateMovieC
         RuleFor(x => x.Status).IsInEnum();
         RuleFor(x => x.GenreIds).Must(MovieInputRules.ValidGenreIds)
             .WithMessage("Genre IDs must be non-empty, unique GUIDs (at most 50).");
+        RuleFor(x => x.CountryIds).Must(MovieInputRules.ValidCountryIds)
+            .WithMessage("Country IDs must be non-empty, unique GUIDs (at most 50).");
+        RuleFor(x => x.OriginalLanguageId).Must(id => id is null || id.Value != Guid.Empty)
+            .WithMessage("Original language ID must be a non-empty GUID.");
+        RuleFor(x => x.OriginalTitle).MaximumLength(MovieConstants.MaxTitleLength)
+            .When(x => x.OriginalTitle is not null);
         RuleFor(x => x.Rating).Must(x => x is null || MovieInputRules.ValidRating(x.Value))
             .WithMessage("Rating must be between 0 and 10 with at most two decimal places.");
         RuleFor(x => x.AgeRestriction).Must(MovieInputRules.ValidAgeRestriction)

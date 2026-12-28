@@ -141,7 +141,8 @@ public class MoviesController : ApiController
     {
         return HandleResult(await Mediator.Send(
             new UpdateMovieDetailsCommand(id, dto.Description, dto.DurationMinutes, dto.Rating, dto.ReleaseYear,
-                dto.GenreIds, dto.AgeRestriction, dto.HasAgeRestriction, dto.Cast)));
+                dto.GenreIds, dto.AgeRestriction, dto.HasAgeRestriction, dto.Cast,
+                dto.CountryIds, dto.OriginalLanguageId, dto.HasOriginalLanguageId, dto.OriginalTitle, dto.HasOriginalTitle)));
     }
     
     [Authorize(Roles = "Admin")]

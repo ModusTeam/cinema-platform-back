@@ -124,6 +124,34 @@ namespace Cinema.Infrastructure.Migrations
                     b.ToTable("notification_deliveries", (string)null);
                 });
 
+            modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Country", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("code");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("name");
+
+                    b.HasKey("Id")
+                        .HasName("pk_countries");
+
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("ix_countries_code");
+
+                    b.ToTable("countries", (string)null);
+                });
+
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Genre", b =>
                 {
                     b.Property<Guid>("Id")
@@ -153,6 +181,34 @@ namespace Cinema.Infrastructure.Migrations
                         .HasDatabaseName("ix_genres_external_id");
 
                     b.ToTable("genres", (string)null);
+                });
+
+            modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Language", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("code");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("name");
+
+                    b.HasKey("Id")
+                        .HasName("pk_languages");
+
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("ix_languages_code");
+
+                    b.ToTable("languages", (string)null);
                 });
 
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Movie", b =>
@@ -197,6 +253,15 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<Guid?>("OriginalLanguageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("original_language_id");
+
+                    b.Property<string>("OriginalTitle")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("original_title");
+
                     b.Property<string>("PosterPublicId")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
@@ -239,7 +304,29 @@ namespace Cinema.Infrastructure.Migrations
                         .HasDatabaseName("ix_movies_external_id")
                         .HasFilter("external_id IS NOT NULL");
 
+                    b.HasIndex("OriginalLanguageId")
+                        .HasDatabaseName("ix_movies_original_language_id");
+
                     b.ToTable("movies", (string)null);
+                });
+
+            modelBuilder.Entity("Cinema.Catalog.Domain.Entities.MovieCountry", b =>
+                {
+                    b.Property<Guid>("MovieId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("movie_id");
+
+                    b.Property<Guid>("CountryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("country_id");
+
+                    b.HasKey("MovieId", "CountryId")
+                        .HasName("pk_movie_countries");
+
+                    b.HasIndex("CountryId")
+                        .HasDatabaseName("ix_movie_countries_country_id");
+
+                    b.ToTable("movie_countries", (string)null);
                 });
 
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.MovieGenre", b =>
@@ -548,6 +635,55 @@ namespace Cinema.Infrastructure.Migrations
                     b.ToTable("checkout_quotes", (string)null);
                 });
 
+            modelBuilder.Entity("Cinema.Domain.Entities.CinemaVenue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("address");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("city");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("TimeZone")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("Europe/Kyiv")
+                        .HasColumnName("time_zone");
+
+                    b.HasKey("Id")
+                        .HasName("pk_cinemas");
+
+                    b.HasIndex("Name", "City")
+                        .IsUnique()
+                        .HasDatabaseName("ix_cinemas_name_city")
+                        .HasFilter("is_active = true");
+
+                    b.ToTable("cinemas", (string)null);
+                });
+
             modelBuilder.Entity("Cinema.Domain.Entities.CustomerFactRevision", b =>
                 {
                     b.Property<Guid>("EventId")
@@ -588,6 +724,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<Guid?>("CinemaId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cinema_id");
+
                     b.Property<bool>("IsActive")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -600,6 +740,12 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("name");
 
+                    b.Property<int>("PhysicalCapacity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("physical_capacity");
+
                     b.Property<int>("TotalCapacity")
                         .HasColumnType("integer")
                         .HasColumnName("total_capacity");
@@ -609,7 +755,13 @@ namespace Cinema.Infrastructure.Migrations
 
                     b.HasIndex("Name")
                         .IsUnique()
-                        .HasDatabaseName("ix_halls_name");
+                        .HasDatabaseName("ix_halls_name_legacy")
+                        .HasFilter("cinema_id IS NULL AND is_active = true");
+
+                    b.HasIndex("CinemaId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("ix_halls_cinema_id_name")
+                        .HasFilter("cinema_id IS NOT NULL AND is_active = true");
 
                     b.ToTable("halls", (string)null);
                 });
@@ -1229,11 +1381,16 @@ namespace Cinema.Infrastructure.Migrations
                     b.HasKey("Id")
                         .HasName("pk_seats");
 
-                    b.HasIndex("HallId")
-                        .HasDatabaseName("ix_seats_hall_id");
-
                     b.HasIndex("SeatTypeId")
                         .HasDatabaseName("ix_seats_seat_type_id");
+
+                    b.HasIndex("HallId", "GridX", "GridY")
+                        .IsUnique()
+                        .HasDatabaseName("ix_seats_hall_id_grid_x_grid_y");
+
+                    b.HasIndex("HallId", "RowLabel", "Number")
+                        .IsUnique()
+                        .HasDatabaseName("ix_seats_hall_id_row_label_number");
 
                     b.ToTable("seats", (string)null);
                 });
@@ -1304,6 +1461,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<Guid?>("AudioLanguageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("audio_language_id");
+
                     b.Property<DateTime?>("EndTime")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("end_time");
@@ -1315,6 +1476,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("character varying(50)")
                         .HasDefaultValue("STANDARD")
                         .HasColumnName("event_type");
+
+                    b.Property<Guid?>("FormatTechnologyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("format_technology_id");
 
                     b.Property<Guid>("HallId")
                         .HasColumnType("uuid")
@@ -1346,14 +1511,27 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("status");
 
+                    b.Property<Guid?>("SubtitleLanguageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("subtitle_language_id");
+
                     b.HasKey("Id")
                         .HasName("pk_sessions");
+
+                    b.HasIndex("AudioLanguageId")
+                        .HasDatabaseName("ix_sessions_audio_language_id");
+
+                    b.HasIndex("FormatTechnologyId")
+                        .HasDatabaseName("ix_sessions_format_technology_id");
 
                     b.HasIndex("MovieId")
                         .HasDatabaseName("ix_sessions_movie_id");
 
                     b.HasIndex("PricingId")
                         .HasDatabaseName("ix_sessions_pricing_id");
+
+                    b.HasIndex("SubtitleLanguageId")
+                        .HasDatabaseName("ix_sessions_subtitle_language_id");
 
                     b.HasIndex("EndTime", "Id")
                         .HasDatabaseName("ix_sessions_end_time_id")
@@ -1425,6 +1603,10 @@ namespace Cinema.Infrastructure.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_technologies");
+
+                    b.HasIndex("Name")
+                        .IsUnique()
+                        .HasDatabaseName("ix_technologies_name");
 
                     b.ToTable("technologies", (string)null);
                 });
@@ -1977,6 +2159,12 @@ namespace Cinema.Infrastructure.Migrations
 
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Movie", b =>
                 {
+                    b.HasOne("Cinema.Catalog.Domain.Entities.Language", "OriginalLanguage")
+                        .WithMany()
+                        .HasForeignKey("OriginalLanguageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_movies_languages_original_language_id");
+
                     b.OwnsMany("Cinema.Catalog.Domain.Entities.MovieCastMember", "Cast", b1 =>
                         {
                             b1.Property<Guid>("MovieId")
@@ -2013,6 +2201,29 @@ namespace Cinema.Infrastructure.Migrations
                         });
 
                     b.Navigation("Cast");
+
+                    b.Navigation("OriginalLanguage");
+                });
+
+            modelBuilder.Entity("Cinema.Catalog.Domain.Entities.MovieCountry", b =>
+                {
+                    b.HasOne("Cinema.Catalog.Domain.Entities.Country", "Country")
+                        .WithMany("MovieCountries")
+                        .HasForeignKey("CountryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_movie_countries_countries_country_id");
+
+                    b.HasOne("Cinema.Catalog.Domain.Entities.Movie", "Movie")
+                        .WithMany("MovieCountries")
+                        .HasForeignKey("MovieId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_movie_countries_movies_movie_id");
+
+                    b.Navigation("Country");
+
+                    b.Navigation("Movie");
                 });
 
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.MovieGenre", b =>
@@ -2054,6 +2265,17 @@ namespace Cinema.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_customer_fact_revisions_users_user_id");
+                });
+
+            modelBuilder.Entity("Cinema.Domain.Entities.Hall", b =>
+                {
+                    b.HasOne("Cinema.Domain.Entities.CinemaVenue", "Cinema")
+                        .WithMany("Halls")
+                        .HasForeignKey("CinemaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_halls_cinemas_cinema_id");
+
+                    b.Navigation("Cinema");
                 });
 
             modelBuilder.Entity("Cinema.Domain.Entities.HallTechnology", b =>
@@ -2222,6 +2444,18 @@ namespace Cinema.Infrastructure.Migrations
 
             modelBuilder.Entity("Cinema.Domain.Entities.Session", b =>
                 {
+                    b.HasOne("Cinema.Catalog.Domain.Entities.Language", "AudioLanguage")
+                        .WithMany()
+                        .HasForeignKey("AudioLanguageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_sessions_languages_audio_language_id");
+
+                    b.HasOne("Cinema.Domain.Entities.Technology", "FormatTechnology")
+                        .WithMany()
+                        .HasForeignKey("FormatTechnologyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_sessions_technologies_format_technology_id");
+
                     b.HasOne("Cinema.Domain.Entities.Hall", "Hall")
                         .WithMany("Sessions")
                         .HasForeignKey("HallId")
@@ -2243,11 +2477,23 @@ namespace Cinema.Infrastructure.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_sessions_pricings_pricing_id");
 
+                    b.HasOne("Cinema.Catalog.Domain.Entities.Language", "SubtitleLanguage")
+                        .WithMany()
+                        .HasForeignKey("SubtitleLanguageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_sessions_languages_subtitle_language_id");
+
+                    b.Navigation("AudioLanguage");
+
+                    b.Navigation("FormatTechnology");
+
                     b.Navigation("Hall");
 
                     b.Navigation("Movie");
 
                     b.Navigation("Pricing");
+
+                    b.Navigation("SubtitleLanguage");
                 });
 
             modelBuilder.Entity("Cinema.Domain.Entities.SessionCompletionFact", b =>
@@ -2359,6 +2605,11 @@ namespace Cinema.Infrastructure.Migrations
                         .HasConstraintName("fk_asp_net_user_tokens_asp_net_users_user_id");
                 });
 
+            modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Country", b =>
+                {
+                    b.Navigation("MovieCountries");
+                });
+
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Genre", b =>
                 {
                     b.Navigation("MovieGenres");
@@ -2366,7 +2617,14 @@ namespace Cinema.Infrastructure.Migrations
 
             modelBuilder.Entity("Cinema.Catalog.Domain.Entities.Movie", b =>
                 {
+                    b.Navigation("MovieCountries");
+
                     b.Navigation("MovieGenres");
+                });
+
+            modelBuilder.Entity("Cinema.Domain.Entities.CinemaVenue", b =>
+                {
+                    b.Navigation("Halls");
                 });
 
             modelBuilder.Entity("Cinema.Domain.Entities.Hall", b =>

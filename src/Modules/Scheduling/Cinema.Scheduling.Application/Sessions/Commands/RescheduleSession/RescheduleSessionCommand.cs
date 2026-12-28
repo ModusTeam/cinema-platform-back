@@ -6,5 +6,6 @@ namespace Cinema.Application.Sessions.Commands.RescheduleSession;
 
 public record RescheduleSessionCommand(
     Guid SessionId,
-    DateTime NewStartTime
+    DateTime NewStartTime,
+    Guid? NewHallId = null
 ) : IRequest<Result>;

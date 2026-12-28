@@ -22,6 +22,9 @@ public class GetMovieByIdQueryHandler(IApplicationDbContext context)
             .AsNoTracking()
             .Include(m => m.MovieGenres)
                 .ThenInclude(mg => mg.Genre)
+            .Include(m => m.MovieCountries)
+                .ThenInclude(mc => mc.Country)
+            .Include(m => m.OriginalLanguage)
             .FirstOrDefaultAsync(m => m.Id == movieId, ct);
         if (movie == null)
             return Result.Failure<Movie>(MovieErrors.NotFound);

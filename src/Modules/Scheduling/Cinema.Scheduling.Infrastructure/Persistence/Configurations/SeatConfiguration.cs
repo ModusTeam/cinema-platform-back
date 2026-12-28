@@ -39,6 +39,16 @@ public class SeatConfiguration : IEntityTypeConfiguration<Seat>
             .WithMany()
             .HasForeignKey(x => x.SeatTypeId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        // S3 #9 & #10: unique (HallId, RowLabel, Number) and unique (HallId, GridX, GridY).
+        builder.HasIndex(x => new { x.HallId, x.RowLabel, x.Number })
+            .IsUnique()
+            .HasDatabaseName("ix_seats_hall_id_row_label_number");
+
+        builder.HasIndex(x => new { x.HallId, x.GridX, x.GridY })
+            .IsUnique()
+            .HasDatabaseName("ix_seats_hall_id_grid_x_grid_y");
+
         builder.HasQueryFilter(s => s.Hall!.IsActive);
     }
 }

@@ -27,6 +27,16 @@ public class Session
 
     public string EventType { get; private set; } = "STANDARD";
 
+    // S2 nullable references (null preserved for historical sessions per D3).
+    public EntityId<Technology>? FormatTechnologyId { get; private set; }
+    public Technology? FormatTechnology { get; private set; }
+
+    public EntityId<Language>? AudioLanguageId { get; private set; }
+    public Language? AudioLanguage { get; private set; }
+
+    public EntityId<Language>? SubtitleLanguageId { get; private set; }
+    public Language? SubtitleLanguage { get; private set; }
+
     private Session(
         EntityId<Session> id,
         DateTime startTime,
@@ -37,7 +47,10 @@ public class Session
         EntityId<Hall> hallId,
         EntityId<Pricing> pricingId,
         bool isLoyaltyPaymentAllowed,
-        string eventType = "STANDARD")
+        string eventType = "STANDARD",
+        EntityId<Technology>? formatTechnologyId = null,
+        EntityId<Language>? audioLanguageId = null,
+        EntityId<Language>? subtitleLanguageId = null)
     {
         Id = id;
         StartTime = startTime;
@@ -49,6 +62,9 @@ public class Session
         PricingId = pricingId;
         IsLoyaltyPaymentAllowed = isLoyaltyPaymentAllowed;
         EventType = eventType;
+        FormatTechnologyId = formatTechnologyId;
+        AudioLanguageId = audioLanguageId;
+        SubtitleLanguageId = subtitleLanguageId;
     }
     
     public static Session Create(
@@ -60,7 +76,10 @@ public class Session
         EntityId<Pricing> pricingId,
         bool isLoyaltyPaymentAllowed = true,
         string eventType = "STANDARD",
-        DateTime? occupancyEndTime = null)
+        DateTime? occupancyEndTime = null,
+        EntityId<Technology>? formatTechnologyId = null,
+        EntityId<Language>? audioLanguageId = null,
+        EntityId<Language>? subtitleLanguageId = null)
     {
         if (startTime < DateTime.UtcNow)
         {
@@ -86,8 +105,30 @@ public class Session
             hallId,
             pricingId,
             isLoyaltyPaymentAllowed,
-            eventType
+            eventType,
+            formatTechnologyId,
+            audioLanguageId,
+            subtitleLanguageId
         );
+    }
+
+    public void UpdateScreeningMetadata(
+        EntityId<Technology>? formatTechnologyId,
+        EntityId<Language>? audioLanguageId,
+        EntityId<Language>? subtitleLanguageId)
+    {
+        FormatTechnologyId = formatTechnologyId;
+        AudioLanguageId = audioLanguageId;
+        SubtitleLanguageId = subtitleLanguageId;
+    }
+
+    public void ChangeHall(EntityId<Hall> newHallId)
+    {
+        if (Status == SessionStatus.Cancelled)
+            throw new DomainException("Cannot change hall for a cancelled session.");
+        if (Status == SessionStatus.Ended || StartTime <= DateTime.UtcNow)
+            throw new DomainException("Cannot change hall for a session that has already started.");
+        HallId = newHallId;
     }
 
     public bool TryComplete(DateTime cutoffUtc)

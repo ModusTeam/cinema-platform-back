@@ -17,6 +17,7 @@ public class Movie : BaseEntity
     public EntityId<Movie> Id { get; private set; }
     public int? ExternalId { get; private set; }
     public string Title { get; private set; } = null!;
+    public string? OriginalTitle { get; private set; }
     public string? Description { get; private set; }
     public int DurationMinutes { get; private set; }
     public decimal Rating { get; private set; }
@@ -43,6 +44,9 @@ public class Movie : BaseEntity
     }
 
     public ICollection<MovieGenre> MovieGenres { get; private set; } = [];
+    public ICollection<MovieCountry> MovieCountries { get; private set; } = [];
+    public EntityId<Language>? OriginalLanguageId { get; private set; }
+    public Language? OriginalLanguage { get; private set; }
     public Vector? Embedding { get; private set; }
     
     private Movie() { }
@@ -55,12 +59,15 @@ public class Movie : BaseEntity
         MovieStatus status,
         decimal? rating = null,
         string? ageRestriction = null,
-        string? trailerUrl = null)
+        string? trailerUrl = null,
+        string? originalTitle = null,
+        EntityId<Language>? originalLanguageId = null)
     {
         var movie = new Movie
         {
             Id = new EntityId<Movie>(Guid.NewGuid()),
             Title = title,
+            OriginalTitle = string.IsNullOrWhiteSpace(originalTitle) ? null : originalTitle.Trim(),
             Description = description,
             DurationMinutes = durationMinutes,
             ReleaseYear = releaseYear,
@@ -68,7 +75,8 @@ public class Movie : BaseEntity
             ExternalId = null,
             Rating = rating ?? 0,
             AgeRestriction = ageRestriction,
-            TrailerUrl = trailerUrl
+            TrailerUrl = trailerUrl,
+            OriginalLanguageId = originalLanguageId
         };
 
         return movie;
@@ -193,6 +201,28 @@ public class Movie : BaseEntity
             MovieGenres.Add(MovieGenre.Create(this, genre));
         }
     }
+
+    public void AddCountry(Country country)
+    {
+        if (!MovieCountries.Any(x => x.CountryId == country.Id))
+        {
+            MovieCountries.Add(MovieCountry.Create(this, country));
+        }
+    }
+
+    public void ReplaceCountries(IEnumerable<Country> countries)
+    {
+        List<Country> selected = countries.ToList();
+        foreach (MovieCountry association in MovieCountries.Where(link => selected.All(c => c.Id != link.CountryId)).ToList())
+            MovieCountries.Remove(association);
+        foreach (Country country in selected) AddCountry(country);
+    }
+
+    public void SetOriginalTitle(string? originalTitle)
+        => OriginalTitle = string.IsNullOrWhiteSpace(originalTitle) ? null : originalTitle.Trim();
+
+    public void SetOriginalLanguage(EntityId<Language>? languageId)
+        => OriginalLanguageId = languageId;
 
     public void Rename(string newTitle)
     {

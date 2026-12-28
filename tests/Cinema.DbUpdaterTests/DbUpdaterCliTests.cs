@@ -74,10 +74,17 @@ public partial class DbUpdaterCliTests
                 VALUES ({movie.Id.Value},{movie.Title},{movie.Description},{movie.DurationMinutes},
                     {movie.ReleaseYear},{movie.Rating},{(int)movie.Status},{movie.IsDeleted})
                 """, TestContext.Current.CancellationToken);
-            context.Halls.Add(hall);
-            context.SeatTypes.Add(seatType);
-            context.Pricings.Add(pricing);
-            await context.SaveChangesAsync(TestContext.Current.CancellationToken);
+            // Seed halls, seat_types, seats, and pricings using only columns present in the pinned historical schema.
+            await context.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO halls (id, name, total_capacity, is_active)
+                VALUES ({hall.Id.Value}, {hall.Name}, {hall.TotalCapacity}, {hall.IsActive});
+                INSERT INTO seat_types (id, name, description)
+                VALUES ({seatType.Id.Value}, {seatType.Name}, {seatType.Description});
+                INSERT INTO seats (id, row_label, number, grid_x, grid_y, status, hall_id, seat_type_id)
+                VALUES ({seat.Id.Value}, {seat.RowLabel}, {seat.Number}, {seat.GridX}, {seat.GridY}, {(int)seat.Status}, {hall.Id.Value}, {seatType.Id.Value});
+                INSERT INTO pricings (id, name)
+                VALUES ({pricing.Id.Value}, {pricing.Name});
+                """, TestContext.Current.CancellationToken);
             // This fixture targets the historical schema, before occupancy had its own column.
             await context.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO sessions (id,start_time,end_time,status,movie_id,hall_id,pricing_id,is_loyalty_payment_allowed,event_type)

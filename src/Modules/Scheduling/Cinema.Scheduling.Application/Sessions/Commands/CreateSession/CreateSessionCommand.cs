@@ -8,5 +8,9 @@ public record CreateSessionCommand(
     Guid HallId,
     Guid PricingId,
     DateTime StartTime,
-    bool IsLoyaltyPaymentAllowed = true
+    bool IsLoyaltyPaymentAllowed = true,
+    Guid? FormatTechnologyId = null,
+    Guid? AudioLanguageId = null,
+    Guid? SubtitleLanguageId = null,
+    string EventType = "STANDARD"
 ) : IRequest<Result<Guid>>;

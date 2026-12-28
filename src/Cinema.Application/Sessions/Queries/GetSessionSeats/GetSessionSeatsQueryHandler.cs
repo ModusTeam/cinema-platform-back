@@ -31,22 +31,36 @@ public class GetSessionSeatsQueryHandler(
         if (session == null)
             return Result.Failure<SessionSeatsVm>(new Error("Session.NotFound", "Session not found"));
         
-        var seats = await context.Seats
+        var allHallSeats = await context.Seats
             .AsNoTracking()
-            .Where(s => s.HallId == session.HallId && s.Status == SeatStatus.Active)
+            .Where(s => s.HallId == session.HallId)
             .OrderBy(s => s.RowLabel).ThenBy(s => s.Number)
             .ToListAsync(ct);
+
+        int physicalCapacity = allHallSeats.Count;
+        int maintenanceSeatCount = allHallSeats.Count(s => s.Status == SeatStatus.Maintenance);
+        var seats = allHallSeats.Where(s => s.Status == SeatStatus.Active).ToList();
+        int serviceableCapacity = seats.Count;
         
-        var soldSeatIds = await context.Tickets
+        var activeTickets = await context.Tickets
              .AsNoTracking()
              .Where(t => t.SessionId == sessionId && 
                          (t.TicketStatus == TicketStatus.Reserved || t.TicketStatus == TicketStatus.Valid || t.TicketStatus == TicketStatus.Used))
-             .Select(t => t.SeatId)
+             .Select(t => new { t.SeatId, t.TicketStatus })
              .ToListAsync(ct);
-        var soldSeatIdsSet = soldSeatIds.ToHashSet();
+
+        var soldConfirmedSeatIds = activeTickets
+            .Where(t => t.TicketStatus is TicketStatus.Valid or TicketStatus.Used)
+            .Select(t => t.SeatId)
+            .ToHashSet();
+        var reservedSeatIds = activeTickets
+            .Where(t => t.TicketStatus == TicketStatus.Reserved && !soldConfirmedSeatIds.Contains(t.SeatId))
+            .Select(t => t.SeatId)
+            .ToHashSet();
+        var ticketOccupiedSet = soldConfirmedSeatIds.Union(reservedSeatIds).ToHashSet();
         
         var availableSeatGuids = seats
-            .Where(s => !soldSeatIdsSet.Contains(s.Id))
+            .Where(s => !ticketOccupiedSet.Contains(s.Id))
             .Select(s => s.Id.Value)
             .ToList();
         Guid? currentUserId = currentUserService.UserId;
@@ -63,6 +77,10 @@ public class GetSessionSeatsQueryHandler(
 
         var seatDtos = new List<SeatDto>(seats.Count);
         var priceCache = new Dictionary<EntityId<SeatType>, decimal>();
+        int soldCount = 0;
+        int reservedCount = 0;
+        int lockedCount = 0;
+        int availableCount = 0;
 
         foreach (var seat in seats)
         {
@@ -72,9 +90,22 @@ public class GetSessionSeatsQueryHandler(
                 priceCache[seat.SeatTypeId] = price;
             }
 
-            var isSold = soldSeatIdsSet.Contains(seat.Id);
+            var isSoldConfirmed = soldConfirmedSeatIds.Contains(seat.Id);
+            var isReserved = !isSoldConfirmed && reservedSeatIds.Contains(seat.Id);
+            var isTicketOccupied = isSoldConfirmed || isReserved;
             locksBySeatId.TryGetValue(seat.Id.Value, out var seatLock);
-            var isLocked = !isSold && seatLock is not null;
+            var isLocked = !isTicketOccupied && seatLock is not null;
+            var isAvailable = !isTicketOccupied && !isLocked;
+
+            if (isSoldConfirmed) soldCount++;
+            else if (isReserved) reservedCount++;
+            else if (isLocked) lockedCount++;
+            else availableCount++;
+
+            var availabilityStatus = isSoldConfirmed ? "Sold"
+                : isReserved ? "Reserved"
+                : isLocked ? "Locked"
+                : "Available";
             
             var typeName = seatTypeProvider.GetName(seat.SeatTypeId);
 
@@ -87,13 +118,16 @@ public class GetSessionSeatsQueryHandler(
                 seat.GridY,
                 typeName,
                 price,
-                IsAvailable: !isSold && !isLocked,
-                IsSold: isSold,
+                IsAvailable: isAvailable,
+                IsSold: isTicketOccupied,
                 IsLocked: isLocked
             )
             {
                 IsLockedByCurrentUser = isLocked && currentUserId.HasValue
-                    && seatLock?.IsLockedByCurrentUser == true
+                    && seatLock?.IsLockedByCurrentUser == true,
+                PhysicalStatus = seat.Status.ToString(),
+                AvailabilityStatus = availabilityStatus,
+                IsReserved = isReserved
             });
         }
         
@@ -103,7 +137,16 @@ public class GetSessionSeatsQueryHandler(
             session.Movie?.Title ?? "Unknown Movie",
             session.StartTime,
             seatDtos
-        );
+        )
+        {
+            PhysicalCapacity = physicalCapacity,
+            ServiceableCapacity = serviceableCapacity,
+            MaintenanceSeatCount = maintenanceSeatCount,
+            AvailableSeatCount = availableCount,
+            LockedSeatCount = lockedCount,
+            ReservedSeatCount = reservedCount,
+            SoldSeatCount = soldCount
+        };
 
         return Result.Success(vm);
     }

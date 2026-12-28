@@ -23,6 +23,9 @@ public class UpdateSeatStatusCommandHandler(IApplicationDbContext context)
         if (seat == null)
             return Result.Failure(new Error("Seat.NotFound", "Seat not found."));
 
+        if (request.NewStatus is not (SeatStatus.Active or SeatStatus.Maintenance))
+            return Result.Failure(new Error("Seat.InvalidStatus", "Physical seat status must be Active or Maintenance."));
+
         if (seat.Status == request.NewStatus)
             return Result.Success();
         
@@ -48,6 +51,11 @@ public class UpdateSeatStatusCommandHandler(IApplicationDbContext context)
         }
         
         seat.SetStatus(request.NewStatus);
+
+        var hall = await context.Halls
+            .Include(h => h.Seats)
+            .FirstOrDefaultAsync(h => h.Id == seat.HallId, ct);
+        hall?.RefreshCapacities();
 
         await context.SaveChangesAsync(ct);
         return Result.Success();

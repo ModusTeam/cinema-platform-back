@@ -16,7 +16,12 @@ public record MovieDto(
     int Status,
     string? PosterPublicId = null,
     string? BackdropPublicId = null,
-    List<Guid>? GenreIds = null
+    List<Guid>? GenreIds = null,
+    string? OriginalTitle = null,
+    Guid? OriginalLanguageId = null,
+    string? OriginalLanguageCode = null,
+    List<Guid>? CountryIds = null,
+    List<string>? Countries = null
 );
 
 public record ActorDto(string Name, string? Role, string? PhotoUrl);

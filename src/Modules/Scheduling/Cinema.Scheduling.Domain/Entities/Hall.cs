@@ -8,8 +8,13 @@ public class Hall
 {
     public EntityId<Hall> Id { get; }
     public string Name { get; private set; }
+    public int PhysicalCapacity { get; private set; }
     public int TotalCapacity { get; private set; }
+    public int ServiceableCapacity => TotalCapacity;
     public bool IsActive { get; private set; } = true;
+
+    public EntityId<CinemaVenue>? CinemaId { get; private set; }
+    public CinemaVenue? Cinema { get; private set; }
     
     private readonly List<Seat> _seats = new();
     public IReadOnlyCollection<Seat> Seats => _seats.AsReadOnly();
@@ -19,19 +24,26 @@ public class Hall
     
     public ICollection<Session> Sessions { get; private set; } = [];
 
-    private Hall(EntityId<Hall> id, string name)
+    private Hall(EntityId<Hall> id, string name, EntityId<CinemaVenue>? cinemaId = null)
     {
         Id = id;
         Name = name;
+        CinemaId = cinemaId;
+        PhysicalCapacity = 0;
         TotalCapacity = 0;
     }
     
-    public static Hall Create(EntityId<Hall> id, string name)
+    public static Hall Create(EntityId<Hall> id, string name, EntityId<CinemaVenue>? cinemaId = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new DomainException("Hall name cannot be empty.");
             
-        return new Hall(id, name);
+        return new Hall(id, name.Trim(), cinemaId);
+    }
+
+    public void AssignCinema(EntityId<CinemaVenue> cinemaId)
+    {
+        CinemaId = cinemaId;
     }
 
     public void ApplyLayout(IEnumerable<Seat> seats)
@@ -84,8 +96,11 @@ public class Hall
 
     public void Deactivate() => IsActive = false;
 
+    public void RefreshCapacities() => RecalculateCapacity();
+
     private void RecalculateCapacity()
     {
+        PhysicalCapacity = _seats.Count;
         TotalCapacity = _seats.Count(s => s.Status == SeatStatus.Active);
     }
 }

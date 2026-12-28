@@ -24,6 +24,9 @@ internal sealed class CatalogTestDatabase : IAsyncDisposable
         Context = Substitute.For<IApplicationDbContext>();
         Context.Movies.Returns(db.Set<Movie>());
         Context.Genres.Returns(db.Set<Genre>());
+        Context.Countries.Returns(db.Set<Country>());
+        Context.MovieCountries.Returns(db.Set<MovieCountry>());
+        Context.Languages.Returns(db.Set<Language>());
         Context.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(call => db.SaveChangesAsync(call.Arg<CancellationToken>()));
     }
 
@@ -69,8 +72,14 @@ internal sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> option
         model.Entity<Movie>().ToTable("movies");
         model.Entity<Genre>().ToTable("genres");
         model.Entity<MovieGenre>().ToTable("movie_genres");
+        model.Entity<Country>().ToTable("countries");
+        model.Entity<MovieCountry>().ToTable("movie_countries");
+        model.Entity<Language>().ToTable("languages");
         model.ApplyConfiguration(new MovieConfiguration());
         model.ApplyConfiguration(new GenreConfiguration());
         model.ApplyConfiguration(new MovieGenreConfiguration());
+        model.ApplyConfiguration(new CountryConfiguration());
+        model.ApplyConfiguration(new MovieCountryConfiguration());
+        model.ApplyConfiguration(new LanguageConfiguration());
     }
 }

@@ -22,6 +22,10 @@ public partial class ApplicationDbContext(DbContextOptions<ApplicationDbContext>
     public DbSet<Movie> Movies { get; init; }
     public DbSet<MovieGenre> MovieGenres { get; init; }
     public DbSet<Genre> Genres { get; init; }
+    public DbSet<Country> Countries { get; init; }
+    public DbSet<MovieCountry> MovieCountries { get; init; }
+    public DbSet<Language> Languages { get; init; }
+    public DbSet<CinemaVenue> Cinemas { get; init; }
     public DbSet<Hall> Halls { get; init; }
     public DbSet<HallTechnology> HallTechnologies { get; init; }
     public DbSet<Technology> Technologies { get; init; }

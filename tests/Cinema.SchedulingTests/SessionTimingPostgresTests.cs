@@ -128,15 +128,20 @@ public class SessionTimingPostgresTests(PostgresSchemaTemplate template) : IClas
                     Movie movie = Movie.CreateManual("Timing", "Test", 90, 2026, MovieStatus.ComingSoon);
                     Hall hall = Hall.Create(EntityId<Hall>.New(), "Timing");
                     Pricing pricing = Pricing.New(EntityId<Pricing>.New(), "Timing");
-                    // The pinned schema predates managed image IDs; seed only its movie columns.
+                    // The pinned schema predates managed image IDs, cinema_id/physical_capacity on halls, and pricing versioning; seed only its columns.
                     await context.Database.ExecuteSqlInterpolatedAsync($"""
                         INSERT INTO movies (id,title,description,duration_minutes,release_year,rating,status,is_deleted)
                         VALUES ({movie.Id.Value},{movie.Title},{movie.Description},{movie.DurationMinutes},
                             {movie.ReleaseYear},{movie.Rating},{(int)movie.Status},{movie.IsDeleted})
                         """, Ct);
-                    context.Halls.Add(hall);
-                    context.Pricings.Add(pricing);
-                    await context.SaveChangesAsync(Ct);
+                    await context.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO halls (id,name,total_capacity,is_active)
+                        VALUES ({hall.Id.Value},{hall.Name},{hall.TotalCapacity},{hall.IsActive})
+                        """, Ct);
+                    await context.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO pricings (id,name)
+                        VALUES ({pricing.Id.Value},{pricing.Name})
+                        """, Ct);
                     await context.Database.ExecuteSqlInterpolatedAsync($"""
                         INSERT INTO sessions (id,start_time,end_time,status,movie_id,hall_id,pricing_id,is_loyalty_payment_allowed,event_type)
                         VALUES ({sessionId},{start},{start.AddMinutes(legacyMinutes.Value)},0,{movie.Id.Value},{hall.Id.Value},{pricing.Id.Value},true,'STANDARD')

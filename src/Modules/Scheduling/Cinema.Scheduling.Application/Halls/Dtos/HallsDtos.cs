@@ -30,5 +30,9 @@ public record HallDto(
     string Name,
     int TotalCapacity,
     List<SeatDto>? Seats = null,
-    List<TechnologyDto>? Technologies = null
+    List<TechnologyDto>? Technologies = null,
+    Guid? CinemaId = null,
+    string? CinemaName = null,
+    int? PhysicalCapacity = null,
+    int? ServiceableCapacity = null
 );
