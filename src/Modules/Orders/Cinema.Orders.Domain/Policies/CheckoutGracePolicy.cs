@@ -27,7 +27,7 @@ public static class CheckoutGracePolicy
 
     public static bool CanStartPayment(Session session, DateTime nowUtc)
     {
-        if (session.Status is SessionStatus.Cancelled or SessionStatus.Ended)
+        if (session.Status is SessionStatus.Cancelled or SessionStatus.Ended or SessionStatus.InProgress or SessionStatus.Interrupted)
             return false;
         return nowUtc < session.StartTime;
     }
@@ -40,7 +40,7 @@ public static class CheckoutGracePolicy
     {
         ValidateGraceMinutes(frozenGraceMinutes);
 
-        if (session.Status is SessionStatus.Cancelled or SessionStatus.Ended)
+        if (session.Status is SessionStatus.Cancelled or SessionStatus.Ended or SessionStatus.Interrupted)
             return false;
 
         // Payment must have started strictly before StartTime.

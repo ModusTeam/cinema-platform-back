@@ -1512,6 +1512,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("audio_language_id");
 
+                    b.Property<int?>("CleaningMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("cleaning_minutes");
+
                     b.Property<DateTime?>("EndTime")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("end_time");
@@ -1538,6 +1542,10 @@ namespace Cinema.Infrastructure.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("is_loyalty_payment_allowed");
 
+                    b.Property<int?>("MovieDurationMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("movie_duration_minutes");
+
                     b.Property<Guid>("MovieId")
                         .HasColumnType("uuid")
                         .HasColumnName("movie_id");
@@ -1546,9 +1554,17 @@ namespace Cinema.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("occupancy_end_time");
 
+                    b.Property<int?>("PreShowMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("pre_show_minutes");
+
                     b.Property<Guid>("PricingId")
                         .HasColumnType("uuid")
                         .HasColumnName("pricing_id");
+
+                    b.Property<DateTime?>("SalesOpenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sales_open_at");
 
                     b.Property<DateTime>("StartTime")
                         .HasColumnType("timestamp with time zone")
@@ -1582,7 +1598,7 @@ namespace Cinema.Infrastructure.Migrations
 
                     b.HasIndex("EndTime", "Id")
                         .HasDatabaseName("ix_sessions_end_time_id")
-                        .HasFilter("end_time IS NOT NULL AND status IN (0,1,2)");
+                        .HasFilter("end_time IS NOT NULL AND status IN (0,1,2,5)");
 
                     b.HasIndex("HallId", "StartTime", "OccupancyEndTime")
                         .HasDatabaseName("IX_Sessions_Hall_Time_Overlap");
@@ -1628,6 +1644,79 @@ namespace Cinema.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("session_completion_v1", "revision = 1");
                         });
+                });
+
+            modelBuilder.Entity("Cinema.Domain.Entities.SessionIncident", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<string>("IncidentType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("incident_type");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<DateTime?>("OriginalEndTimeUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("original_end_time_utc");
+
+                    b.Property<DateTime>("OriginalOccupancyEndTimeUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("original_occupancy_end_time_utc");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("Resolution")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("resolution");
+
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resolved_at_utc");
+
+                    b.Property<Guid?>("ResolvedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("resolved_by_user_id");
+
+                    b.Property<DateTime?>("ResumedEndTimeUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resumed_end_time_utc");
+
+                    b.Property<DateTime?>("ResumedOccupancyEndTimeUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resumed_occupancy_end_time_utc");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_session_incidents");
+
+                    b.HasIndex("Resolution")
+                        .HasDatabaseName("ix_session_incidents_resolution");
+
+                    b.HasIndex("SessionId", "OccurredAtUtc")
+                        .HasDatabaseName("ix_session_incidents_session_id_occurred_at_utc");
+
+                    b.ToTable("session_incidents", (string)null);
                 });
 
             modelBuilder.Entity("Cinema.Domain.Entities.StaffAuditLog", b =>
@@ -1766,6 +1855,16 @@ namespace Cinema.Infrastructure.Migrations
                     b.Property<int>("TicketStatus")
                         .HasColumnType("integer")
                         .HasColumnName("ticket_status");
+
+                    b.Property<DateTime?>("UsedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("used_at_utc");
+
+                    b.Property<bool>("WasUsedBeforeRefund")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("was_used_before_refund");
 
                     b.HasKey("Id")
                         .HasName("pk_tickets");
@@ -2659,6 +2758,16 @@ namespace Cinema.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_session_completion_facts_sessions_session_id");
+                });
+
+            modelBuilder.Entity("Cinema.Domain.Entities.SessionIncident", b =>
+                {
+                    b.HasOne("Cinema.Domain.Entities.Session", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_session_incidents_sessions_session_id");
                 });
 
             modelBuilder.Entity("Cinema.Domain.Entities.Ticket", b =>

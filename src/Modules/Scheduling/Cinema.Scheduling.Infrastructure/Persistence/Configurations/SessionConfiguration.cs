@@ -26,6 +26,12 @@ public class SessionConfiguration : IEntityTypeConfiguration<Session>
             .IsRequired()
             .HasConversion(new DateTimeUtcConverter());
 
+        builder.Property(x => x.PreShowMinutes);
+        builder.Property(x => x.CleaningMinutes);
+        builder.Property(x => x.MovieDurationMinutes);
+        builder.Property(x => x.SalesOpenAt)
+            .HasConversion(new DateTimeUtcConverter());
+
         builder.ToTable(table => table.HasCheckConstraint("session_screening_end_valid",
             "end_time IS NULL OR (end_time > start_time AND end_time <= occupancy_end_time)"));
 
@@ -92,7 +98,7 @@ public class SessionConfiguration : IEntityTypeConfiguration<Session>
             .HasForeignKey(x => x.SubtitleLanguageId)
             .OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(s => new { s.EndTime, s.Id })
-            .HasFilter("end_time IS NOT NULL AND status IN (0,1,2)");
+            .HasFilter("end_time IS NOT NULL AND status IN (0,1,2,5)");
         builder.HasQueryFilter(s => s.Hall!.IsActive);
         builder.HasIndex(s => new { s.HallId, s.StartTime, s.OccupancyEndTime })
             .HasDatabaseName("IX_Sessions_Hall_Time_Overlap");

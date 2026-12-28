@@ -25,6 +25,10 @@ public class Ticket
     public decimal? EventSurchargeSnapshot { get; private set; }
     public decimal? StandardPriceSnapshot { get; private set; }
     public int? PricingVersionSnapshot { get; private set; }
+
+    // S5.1 entry evidence preserved across cinema-initiated incident refunds (D3 additive).
+    public DateTime? UsedAtUtc { get; private set; }
+    public bool WasUsedBeforeRefund { get; private set; }
     
     private Ticket(EntityId<Ticket> id,
         decimal priceSnapshot,
@@ -94,12 +98,36 @@ public class Ticket
         TicketStatus = TicketStatus.Refunded;
     }
 
-    public void MarkAsUsed()
+    /// <summary>
+    /// S5.1: Cinema-initiated cancellation / emergency interruption refund.
+    /// Allows refunding Valid or Used tickets while preserving entry evidence without ever reverting Used to Valid.
+    /// </summary>
+    public void MarkAsRefundedForSessionIncident()
+    {
+        if (TicketStatus == TicketStatus.Refunded)
+            return;
+        if (TicketStatus == TicketStatus.Used)
+        {
+            WasUsedBeforeRefund = true;
+            UsedAtUtc ??= DateTime.UtcNow;
+            TicketStatus = TicketStatus.Refunded;
+            return;
+        }
+        if (TicketStatus != TicketStatus.Valid)
+            throw new DomainException($"Cannot refund a ticket in {TicketStatus} status during session incident.");
+
+        TicketStatus = TicketStatus.Refunded;
+    }
+
+    public void MarkAsUsed() => MarkAsUsed(null);
+
+    public void MarkAsUsed(DateTime? usedAtUtc)
     {
         if (TicketStatus != TicketStatus.Valid)
             throw new DomainException($"Cannot use ticket. Current status: {TicketStatus}");
             
         TicketStatus = TicketStatus.Used;
+        UsedAtUtc ??= usedAtUtc ?? DateTime.UtcNow;
     }
 
     public bool IsGoldUpgraded { get; private set; }

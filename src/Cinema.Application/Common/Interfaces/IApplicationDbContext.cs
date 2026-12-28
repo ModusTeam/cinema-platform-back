@@ -18,6 +18,7 @@ public interface IApplicationDbContext
     DbSet<Seat> Seats { get; }
     DbSet<SeatType> SeatTypes { get; }
     DbSet<Session> Sessions { get; }
+    DbSet<SessionIncident> SessionIncidents { get; }
     DbSet<Movie> Movies { get; }
     DbSet<Genre> Genres { get; }
     DbSet<Country> Countries { get; }

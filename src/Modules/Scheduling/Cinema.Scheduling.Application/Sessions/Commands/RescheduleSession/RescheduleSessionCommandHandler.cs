@@ -34,7 +34,20 @@ public class RescheduleSessionCommandHandler(
         if (hasActiveTickets)
         {
             return Result.Failure(new Error("Session.CannotReschedule", 
-                "Cannot reschedule session because tickets have already been sold."));
+                "Cannot reschedule session because active reservations or sold tickets exist."));
+        }
+
+        // S5 #28: also reject reschedule if any unsettled order or open checkout attempt exists for this session.
+        var hasUnsettledOrders = await context.Orders.AnyAsync(o =>
+            o.SessionId == sessionId &&
+            (o.Status == OrderStatus.Pending || o.Status == OrderStatus.PaymentProcessing || o.Status == OrderStatus.PaymentOutcomeUnknown), ct);
+        var hasOpenAttempts = await context.CheckoutAttempts.AnyAsync(a =>
+            a.SessionId == request.SessionId && a.ClosedAt == null, ct);
+
+        if (hasUnsettledOrders || hasOpenAttempts)
+        {
+            return Result.Failure(new Error("Session.CannotReschedule",
+                "Cannot reschedule session while unsettled orders or payments exist."));
         }
 
         EntityId<Hall>? newHallId = null;

@@ -82,13 +82,23 @@ public class CreateSessionCommandHandler(
                     return Result.Failure<Guid>(new Error("Session.SubtitleLanguageNotFound", "Selected subtitle language does not exist."));
             }
 
+            var movieStatus = await context.Movies.AsNoTracking()
+                .Where(m => m.Id == movieId)
+                .Select(m => (Cinema.Catalog.Domain.Enums.MovieStatus?)m.Status)
+                .FirstOrDefaultAsync(ct);
+            if (movieStatus == Cinema.Catalog.Domain.Enums.MovieStatus.Archived)
+                return Result.Failure<Guid>(new Error("Session.MovieArchived", "Cannot schedule new ordinary sales for an Archived movie."));
+
             var eventType = string.IsNullOrWhiteSpace(request.EventType)
                 ? "STANDARD"
                 : request.EventType.Trim().ToUpperInvariant();
 
+            var salesOpenAt = request.SalesOpenAt ?? Session.ComputeDefaultSalesOpenAt(request.StartTime, eventType);
+
             var session = await schedulingService.ScheduleSessionAsync(
-                hallId, movieId, pricingId, request.StartTime, 15, ct,
-                request.IsLoyaltyPaymentAllowed, eventType, formatTechId, audioLanguageId, subtitleLanguageId);
+                hallId, movieId, pricingId, request.StartTime, request.CleaningMinutes, ct,
+                request.IsLoyaltyPaymentAllowed, eventType, formatTechId, audioLanguageId, subtitleLanguageId,
+                preShowMinutes: request.PreShowMinutes, salesOpenAt: salesOpenAt);
             context.Sessions.Add(session);
             await context.SaveChangesAsync(ct);
             return Result.Success(session.Id.Value);
@@ -121,6 +131,12 @@ public class CreateSessionCommandHandler(
         catch (DomainException ex)
         {
             return Result.Failure<Guid>(new Error("Session.Validation", ex.Message));
+        }
+        catch (DbUpdateException ex) when (
+            ex.InnerException is System.Data.Common.DbException { SqlState: "23P01" } ||
+            (ex.InnerException?.Message.Contains("no_overlapping_sessions", StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            return Result.Failure<Guid>(new Error("Session.Validation", "Time slot overlaps with an existing session in this hall."));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

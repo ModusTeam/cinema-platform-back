@@ -82,6 +82,7 @@ public static class ConfigureInfrastructureServices
         services.AddSingleton<SessionCompletionJob>();
         services.AddScoped<IApplicationDbContext>(provider => provider.GetRequiredService<ApplicationDbContext>());
         services.AddScoped<IPaidOrderCancellation, PaidOrderCancellation>();
+        services.AddScoped<ISessionBulkRefundService, SessionBulkRefundService>();
 
         return services;
     }

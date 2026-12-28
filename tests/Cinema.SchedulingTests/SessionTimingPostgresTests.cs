@@ -188,7 +188,7 @@ public class SessionTimingPostgresTests(PostgresSchemaTemplate template) : IClas
 
     private static Task<Result<Guid>> Create(ApplicationDbContext context, HallLayoutDatabase db, DateTime start)
         => new CreateSessionCommandHandler(new SessionSchedulingService(context, Provider(db)), context)
-            .Handle(new(db.Movie.Id.Value, db.Hall.Id.Value, db.Pricing.Id.Value, start), Ct);
+            .Handle(new(db.Movie.Id.Value, db.Hall.Id.Value, db.Pricing.Id.Value, start, PreShowMinutes: 0), Ct);
 
     private sealed class PauseSave : SaveChangesInterceptor
     {

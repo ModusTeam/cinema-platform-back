@@ -24,7 +24,13 @@ public sealed class PaidOrderCancellation(
 {
     private const string Reconciliation = "Payment.RefundReconciliationRequired";
 
-    public async Task<Result> CancelAsync(Guid orderId, Guid? actorId, bool isAdmin, CancellationToken ct)
+    public Task<Result> CancelAsync(Guid orderId, Guid? actorId, bool isAdmin, CancellationToken ct)
+        => CancelInternalAsync(orderId, actorId, isAdmin, allowUsedTickets: false, ct);
+
+    public Task<Result> CancelForSessionIncidentAsync(Guid orderId, Guid actorId, bool allowUsedTickets, CancellationToken ct)
+        => CancelInternalAsync(orderId, actorId, isAdmin: true, allowUsedTickets, ct);
+
+    private async Task<Result> CancelInternalAsync(Guid orderId, Guid? actorId, bool isAdmin, bool allowUsedTickets, CancellationToken ct)
     {
         if (actorId == Guid.Empty || actorId is null && !isAdmin) return Fail("Auth.Required", "User not authenticated");
         PaidCancellation? claim = null;
@@ -32,7 +38,7 @@ public sealed class PaidOrderCancellation(
         try
         {
             Result<PaidCancellation> admission;
-            try { admission = await Claim(orderId, actorId, isAdmin, ct); }
+            try { admission = await Claim(orderId, actorId, isAdmin, allowUsedTickets, ct); }
             catch (Exception exception) when (!IsLockTimeout(exception))
             {
                 // A lost commit acknowledgement is never replayed. Query the
@@ -147,7 +153,7 @@ public sealed class PaidOrderCancellation(
         }
     }
 
-    private Task<Result<PaidCancellation>> Claim(Guid id, Guid? actor, bool admin, CancellationToken ct)
+    private Task<Result<PaidCancellation>> Claim(Guid id, Guid? actor, bool admin, bool allowUsedTickets, CancellationToken ct)
         => Phase(async (db, _) =>
         {
             EntityId<Order> orderId = new(id);
@@ -169,7 +175,10 @@ public sealed class PaidOrderCancellation(
             if (order.GoldCheckoutState is not (GoldCheckoutState.None or GoldCheckoutState.Completed) || order.GoldRecoveryAfter is not null)
                 return Reject("Order.GoldRecoveryRequired", "GOLD checkout recovery must finish first.");
             List<Ticket> tickets = await LockedTickets(db, id, ct);
-            if (tickets.Count == 0 || tickets.Any(x => x.SessionId != order.SessionId || x.TicketStatus != TicketStatus.Valid) ||
+            bool hasDisallowedTicketState = allowUsedTickets
+                ? tickets.Any(x => x.SessionId != order.SessionId || (x.TicketStatus != TicketStatus.Valid && x.TicketStatus != TicketStatus.Used))
+                : tickets.Any(x => x.SessionId != order.SessionId || x.TicketStatus != TicketStatus.Valid);
+            if (tickets.Count == 0 || hasDisallowedTicketState ||
                 order.PaidAmount < 0 || order.PointsUsed < 0 || order.TotalAmount - order.PointsUsed != order.PaidAmount ||
                 tickets.Sum(x => x.PriceSnapshot) != order.TotalAmount || order.PaidAmount > 0 && string.IsNullOrWhiteSpace(order.PaymentTransactionId))
                 return Reject("Order.InvalidState", "Paid source requires reconciliation.");
@@ -179,6 +188,8 @@ public sealed class PaidOrderCancellation(
                 return Reject("Order.GoldRecoveryRequired", "GOLD ticket ownership requires reconciliation.");
             Session? session = await db.Sessions.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == order.SessionId, ct);
             if (session is null) return Reject("Order.InvalidState", "Order session is unavailable.");
+            if (allowUsedTickets && session.Status is not (SessionStatus.Cancelled or SessionStatus.Interrupted))
+                return Reject("Order.InvalidState", "Incident refund for Used tickets requires a Cancelled or Interrupted session.");
             DateTime now = await Now(db, ct);
             if (!admin && session.StartTime <= now.AddMinutes(10))
                 return Reject("Order.TooLate", "Cancellation is only allowed up to 10 minutes before the session starts.");
@@ -186,7 +197,9 @@ public sealed class PaidOrderCancellation(
                 return Reject("Order.CurrencyReconciliationRequired", "Original charge currency requires authoritative reconciliation.");
             string snapshot = JsonSerializer.Serialize(new
             {
-                policy = "legacy-paid-cancellation-v1", session.StartTime, session.Status,
+                policy = allowUsedTickets ? "cinema-incident-refund-v1" : "legacy-paid-cancellation-v1",
+                allowUsedTickets,
+                session.StartTime, session.Status,
                 order.TotalAmount, order.PaidAmount, order.PaidCurrency, order.PaidAt, order.PointsUsed,
                 order.GoldCheckoutState, order.GoldTicketId, order.GoldUseConfirmed,
                 order.GoldOriginalTicketPrice, order.GoldOriginalTotal, order.GoldOriginalPaid,
@@ -211,21 +224,32 @@ public sealed class PaidOrderCancellation(
                 if (op.FinalizedAtUtc is not null) return Result.Success();
                 if (!op.Owns(token) || !op.CompensationComplete) return Fail("Order.CancellationReconciliationRequired", "Cancellation compensation is incomplete.");
                 using JsonDocument snapshot = JsonDocument.Parse(op.SourceSnapshot);
+                bool incidentPolicy = snapshot.RootElement.TryGetProperty("allowUsedTickets", out var allowProp) && allowProp.GetBoolean();
                 Guid[] originalTickets = snapshot.RootElement.GetProperty("tickets").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).Order().ToArray();
+                bool ticketStatesValid = incidentPolicy
+                    ? tickets.All(x => x.SessionId.Value == op.SessionId && (x.TicketStatus == TicketStatus.Valid || x.TicketStatus == TicketStatus.Used))
+                    : tickets.All(x => x.SessionId.Value == op.SessionId && x.TicketStatus == TicketStatus.Valid);
                 if (!MatchesOriginalSnapshot(order, tickets, snapshot.RootElement) ||
                     order.Status != OrderStatus.Paid || order.UserId != op.UserId || order.SessionId.Value != op.SessionId ||
                     order.PaidAmount != op.PaidAmount || order.PaidCurrency != op.PaidCurrency || order.PaidAt != op.PaidAtUtc ||
                     order.PaymentTransactionId != op.ChargeReference || order.PointsUsed != op.PointsUsed || order.GoldTicketId != op.GoldTicketId ||
                     !tickets.Select(x => x.Id.Value).Order().SequenceEqual(originalTickets) ||
-                    tickets.Any(x => x.SessionId.Value != op.SessionId || x.TicketStatus != TicketStatus.Valid) ||
+                    !ticketStatesValid ||
                     tickets.Sum(x => x.PriceSnapshot) != order.TotalAmount ||
                     tickets.Count(x => x.IsGoldUpgraded) != (op.GoldTicketId is null ? 0 : 1) ||
                     op.GoldTicketId is not null && !tickets.Any(x => x.Id.Value == op.GoldTicketId && x.IsGoldUpgraded) ||
                     await db.RefundOperations.AnyAsync(x => x.OrderId == op.OrderId, ct))
                     return Fail("Order.CancellationReconciliationRequired", "Claimed source changed; reconciliation required.");
                 order.MarkAsCancelled();
-                foreach (Ticket ticket in tickets) ticket.MarkAsRefunded();
+                foreach (Ticket ticket in tickets)
+                {
+                    if (incidentPolicy) ticket.MarkAsRefundedForSessionIncident();
+                    else ticket.MarkAsRefunded();
+                }
                 DateTime finalizedAt = await Now(db, ct);
+                // S5 #27: pre-start refund on a SoldOut session reopens sales.
+                Session? sessionEntity = await db.Sessions.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == order.SessionId, ct);
+                sessionEntity?.ReopenSalesIfBeforeStart(finalizedAt);
                 op.FinalizeCancellation(token, finalizedAt);
                 if (sendEndpointProvider is not null)
                 {

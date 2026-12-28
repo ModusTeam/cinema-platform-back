@@ -36,6 +36,11 @@ public class TicketConfiguration : IEntityTypeConfiguration<Ticket>
 
         builder.Property(x => x.PricingVersionSnapshot);
 
+        builder.Property(x => x.UsedAtUtc);
+        builder.Property(x => x.WasUsedBeforeRefund)
+            .IsRequired()
+            .HasDefaultValue(false);
+
         builder.Property(x => x.TicketStatus)
             .HasConversion<int>();
 

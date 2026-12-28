@@ -54,17 +54,31 @@ public class OrderReservationService(
                 if (areSeatsSold) return Result.Failure<Guid>(new Error("Order.SeatsSold", "Seats already sold."));
                  
                 var session = await context.Sessions
+                    .Include(s => s.Movie)
                     .Include(s => s.FormatTechnology)
                     .Include(s => s.Hall)
                     .ThenInclude(h => h!.Cinema)
                     .AsNoTracking()
                     .FirstOrDefaultAsync(s => s.Id == new EntityId<Session>(sessionId), ct);
                 if (session == null) return Result.Failure<Guid>(new Error("Session.NotFound", "Session not found"));
-                if (session.StartTime <= DateTime.UtcNow ||
-                    session.Status is SessionStatus.Cancelled or SessionStatus.Ended or SessionStatus.SoldOut)
+                if (session.Movie?.Status == Cinema.Catalog.Domain.Enums.MovieStatus.Archived)
+                    return Result.Failure<Guid>(new Error("Session.MovieArchived", "Ordinary ticket sales are disabled for Archived movies."));
+                var nowUtc = DateTime.UtcNow;
+                if (!session.CanAcceptNewSales(nowUtc))
+                {
+                    if (session.SalesOpenAt.HasValue && nowUtc < session.SalesOpenAt.Value &&
+                        session.Status is SessionStatus.Scheduled or SessionStatus.OpenForSales)
+                        return Result.Failure<Guid>(new Error("Session.SalesNotOpen", "Ticket sales for this session have not opened yet."));
                     return Result.Failure<Guid>(new Error("Session.NotAvailable", "Session is not available for booking."));
+                }
                 if (seats.Any(seat => seat.HallId != session.HallId))
                     return Result.Failure<Guid>(new Error("Order.SeatsNotFound", "Mismatch in seat availability."));
+
+                // S5 #27: zero serviceable seats in hall blocks sales.
+                var serviceableSeats = await context.Seats.AsNoTracking()
+                    .CountAsync(s => s.HallId == session.HallId && s.Status == SeatStatus.Active, ct);
+                if (serviceableSeats == 0)
+                    return Result.Failure<Guid>(new Error("Session.NoServiceableSeats", "Hall has no serviceable seats available for sale."));
 
                 var pricing = await context.Pricings.Include(p => p.PricingItems).AsNoTracking().FirstOrDefaultAsync(p => p.Id == session.PricingId, ct);
                 if (pricing == null) return Result.Failure<Guid>(new Error("Pricing.NotFound", "Pricing not found"));

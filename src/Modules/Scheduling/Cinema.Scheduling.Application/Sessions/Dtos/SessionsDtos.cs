@@ -8,6 +8,10 @@ public record SessionDto
     public DateTime StartTime { get; init; }
     public DateTime? EndTime { get; init; }
     public DateTime OccupancyEndTime { get; init; }
+    public int? PreShowMinutes { get; init; }
+    public int? CleaningMinutes { get; init; }
+    public int? MovieDurationMinutes { get; init; }
+    public DateTime? SalesOpenAt { get; init; }
     public string Status { get; init; } = string.Empty;
     public Guid MovieId { get; init; }
     public string MovieTitle { get; init; } = string.Empty;
@@ -34,6 +38,10 @@ public record SessionDto
             StartTime = session.StartTime,
             EndTime = session.EndTime,
             OccupancyEndTime = session.OccupancyEndTime,
+            PreShowMinutes = session.PreShowMinutes,
+            CleaningMinutes = session.CleaningMinutes,
+            MovieDurationMinutes = session.MovieDurationMinutes,
+            SalesOpenAt = session.SalesOpenAt,
             Status = session.Status.ToString(),
             MovieId = session.MovieId.Value,
             MovieTitle = session.Movie?.Title ?? "Unknown Movie",

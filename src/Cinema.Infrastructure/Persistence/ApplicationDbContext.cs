@@ -35,6 +35,7 @@ public partial class ApplicationDbContext(DbContextOptions<ApplicationDbContext>
     public DbSet<SeatType> SeatTypes { get; init; }
     public DbSet<RefreshToken> RefreshTokens { get; init; }
     public DbSet<Session> Sessions { get; init; }
+    public DbSet<SessionIncident> SessionIncidents { get; init; }
     public DbSet<Pricing> Pricings { get; init; }
     public DbSet<PricingItem> PricingItems { get; init; }
     public DbSet<Order> Orders { get; init; }
