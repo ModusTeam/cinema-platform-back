@@ -17,19 +17,35 @@ namespace Cinema.OrdersTests;
 
 public class GoldCompensationTests
 {
-    [Fact]
-    public async Task GetProfile_Reports_Authoritative_Gold_Reason_And_Separates_Previous_Month_Orders()
+    [Theory]
+    [InlineData(CheckoutPaymentState.None, "reserved")]
+    [InlineData(CheckoutPaymentState.Dispatched, "payment_pending")]
+    [InlineData(CheckoutPaymentState.Unknown, "reconciliation_required")]
+    [InlineData(CheckoutPaymentState.TechnicalRefundPending, "reconciliation_required")]
+    public async Task GetProfile_Reports_Authoritative_Gold_Reason_And_Separates_Previous_Month_Orders(
+        CheckoutPaymentState paymentState, string reason)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var context = CreateContext();
         var userId = Guid.NewGuid();
         var activeGoldOrder = Order.New(EntityId<Order>.New(), 200m, userId, EntityId<Session>.New());
         activeGoldOrder.StartPayment();
-        activeGoldOrder.MarkPaymentOutcomeUnknown();
+        var checkout = CheckoutAttempt.Start(activeGoldOrder, true, false);
+        context.CheckoutAttempts.Add(checkout);
+        context.Entry(checkout).Property(a => a.PaymentState).CurrentValue = paymentState;
+        if (paymentState == CheckoutPaymentState.Unknown) activeGoldOrder.MarkPaymentOutcomeUnknown();
         context.Orders.Add(activeGoldOrder);
         await context.SaveChangesAsync(ct);
 
-        var oldMonthOrderId = Guid.NewGuid().ToString();
+        var prior = Order.New(EntityId<Order>.New(), 200m, userId, EntityId<Session>.New());
+        prior.StartPayment();
+        prior.MarkPaymentOutcomeUnknown();
+        var settled = Order.New(EntityId<Order>.New(), 200m, userId, EntityId<Session>.New());
+        settled.StartPayment();
+        settled.MarkAsPaid("paid", "UAH", DateTime.UtcNow);
+        context.Orders.AddRange(prior, settled);
+        await context.SaveChangesAsync(ct);
+        var oldMonthOrderId = prior.Id.Value.ToString();
         var currentUser = Substitute.For<ICurrentUserService>();
         currentUser.UserId.Returns(userId);
         var loyalty = Substitute.For<ILoyaltyService>();
@@ -45,18 +61,22 @@ public class GoldCompensationTests
             GoldUpgradeAvailable: false,
             GoldUpgradeStatusReason: "reserved",
             GoldUpgradeOrderId: activeGoldOrder.Id.Value.ToString(),
-            PreviousMonthPendingGoldOrderIds: [oldMonthOrderId]));
+            PreviousMonthPendingGoldOrderIds: [oldMonthOrderId, settled.Id.Value.ToString()]));
 
         var store = Substitute.For<IUserStore<User>>();
         var userManager = Substitute.For<UserManager<User>>(store, null!, null!, null!, null!, null!, null!, null!, null!);
         userManager.FindByIdAsync(userId.ToString()).Returns(new User { Id = userId, Email = "gold@cinema.test", FirstName = "Gold", LastName = "User" });
 
-        var handler = new GetProfileQueryHandler(currentUser, loyalty, userManager, context);
+        var clock = Substitute.For<TimeProvider>();
+        clock.GetUtcNow().Returns(new DateTimeOffset(2026, 3, 31, 23, 58, 0, TimeSpan.Zero));
+        var handler = new GetProfileQueryHandler(currentUser, loyalty, userManager, context, clock);
         var profile = await handler.Handle(new GetProfileQuery(), ct);
 
         profile.IsSuccess.Should().BeTrue();
+        profile.Value.LoyaltyGoldNextMonthStartsAt!.Value.Offset.Should().Be(TimeSpan.FromHours(3));
+        profile.Value.LoyaltyGoldNextMonthStartsAt.Value.Hour.Should().Be(3);
         profile.Value.LoyaltyGoldUpgradeAvailable.Should().BeFalse();
-        profile.Value.LoyaltyGoldUpgradeStatusReason.Should().Be("reconciliation_required");
+        profile.Value.LoyaltyGoldUpgradeStatusReason.Should().Be(reason);
         profile.Value.LoyaltyPreviousMonthPendingGoldOrderIds.Should().ContainSingle().Which.Should().Be(oldMonthOrderId);
     }
 
@@ -111,13 +131,13 @@ public class GoldCompensationTests
         await context.SaveChangesAsync(ct);
 
         var adminLoyalty = Substitute.For<IAdminLoyaltyService>();
-        adminLoyalty.CompensateGoldLossAsync("comp-dup", userId, goldOrder.Id.Value, "admin-99", 150, "Lost GOLD", ct)
+        adminLoyalty.CompensateGoldLossAsync("comp-dup", userId, goldOrder.Id.Value, "admin-99", 170, "Lost GOLD", ct)
             .Returns<Task<AdminGoldCompensationDto>>(_ => throw new IdempotencyConflictException("duplicate compensationId"));
 
         var handler = new CompensateGoldLossCommandHandler(context, adminLoyalty);
 
         Func<Task> dupCall = () => handler.Handle(
-            new CompensateGoldLossCommand("comp-dup", userId, goldOrder.Id.Value, "admin-99", 150, "Lost GOLD"), ct);
+            new CompensateGoldLossCommand("comp-dup", userId, goldOrder.Id.Value, "admin-99", 170, "Lost GOLD"), ct);
         await dupCall.Should().ThrowAsync<IdempotencyConflictException>();
 
         Func<Task> badPoints = () => handler.Handle(
@@ -125,8 +145,38 @@ public class GoldCompensationTests
         await badPoints.Should().ThrowAsync<ArgumentException>();
     }
 
-    private static void RecordTechnicalLoss(ApplicationDbContext context, Order goldOrder)
+    [Theory]
+    [InlineData(170, 120, 50)]
+    [InlineData(310, 230, 80)]
+    [InlineData(360, 200, 160)]
+    [InlineData(400, 230, 170)]
+    public async Task Compensation_requires_the_exact_frozen_difference(int price, int standard, int points)
     {
+        var ct = TestContext.Current.CancellationToken;
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        var order = Order.New(EntityId<Order>.New(), price + 60, userId, EntityId<Session>.New());
+        context.Orders.Add(order);
+        RecordTechnicalLoss(context, order, price, standard);
+        await context.SaveChangesAsync(ct);
+        var admin = Substitute.For<IAdminLoyaltyService>();
+        var handler = new CompensateGoldLossCommandHandler(context, admin);
+        var command = new CompensateGoldLossCommand("loss", userId, order.Id.Value, "admin", points, "Lost quota");
+        Func<Task> wrong = () => handler.Handle(command with { Points = points + 1 }, ct);
+        await wrong.Should().ThrowAsync<InvalidOperationException>();
+        await handler.Handle(command, ct);
+        await admin.Received(1).CompensateGoldLossAsync("loss", userId, order.Id.Value, "admin", points, "Lost quota", ct);
+    }
+
+    private static void RecordTechnicalLoss(ApplicationDbContext context, Order goldOrder, int price = 400, int standard = 230)
+    {
+        var ticket = Ticket.Reserve(EntityId<Ticket>.New(), price + 60, goldOrder.Id, goldOrder.SessionId,
+            EntityId<Seat>.New(), price < 350 ? "Premium" : "VIP");
+        ticket.SetPricingBreakdown(price, 20, 40, standard + 60, 1);
+        context.Tickets.Add(ticket);
+        context.Entry(ticket).Property(t => t.TicketStatus).CurrentValue = TicketStatus.Released;
+        context.Entry(goldOrder).Property(o => o.GoldTicketId).CurrentValue = ticket.Id.Value;
+        context.Entry(goldOrder).Property(o => o.GoldOriginalTicketPrice).CurrentValue = price + 60;
         var attempt = CheckoutAttempt.Start(goldOrder, true, false);
         attempt.MarkIssuanceBlocked(goldOrder, "Order.LatePaymentOutsideGrace");
         attempt.ConfirmTechnicalRefunded(goldOrder, "refund");

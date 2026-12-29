@@ -13,5 +13,7 @@ public record UserProfileDto(
     int LoyaltyYearVisits,
     bool LoyaltyGoldUpgradeAvailable,
     string LoyaltyGoldUpgradeStatusReason = "not_eligible",
-    IReadOnlyCollection<string>? LoyaltyPreviousMonthPendingGoldOrderIds = null
+    IReadOnlyCollection<string>? LoyaltyPreviousMonthPendingGoldOrderIds = null,
+    DateTimeOffset? LoyaltyGoldNextMonthStartsAt = null,
+    string? LoyaltyGoldStatusDescription = null
 );

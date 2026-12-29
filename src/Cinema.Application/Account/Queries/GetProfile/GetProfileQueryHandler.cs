@@ -14,7 +14,8 @@ public class GetProfileQueryHandler(
     ICurrentUserService currentUser,
     ILoyaltyService loyaltyService,
     UserManager<User> userManager,
-    IApplicationDbContext? context = null)
+    IApplicationDbContext? context = null,
+    TimeProvider? clock = null)
     : IRequestHandler<GetProfileQuery, Result<UserProfileDto>>
 {
     public async Task<Result<UserProfileDto>> Handle(GetProfileQuery request, CancellationToken ct)
@@ -60,16 +61,48 @@ public class GetProfileQueryHandler(
                 .SingleOrDefaultAsync(o => o.Id == new EntityId<Order>(goldOrderId) && o.UserId == userId.Value, ct);
             if (order is not null)
             {
+                var payment = await context.CheckoutAttempts.AsNoTracking()
+                    .Where(a => a.OrderId == order.Id && a.ApplyGoldUpgrade)
+                    .OrderByDescending(a => a.CreatedAt)
+                    .Select(a => (CheckoutPaymentState?)a.PaymentState)
+                    .FirstOrDefaultAsync(ct);
                 goldReason = order.Status switch
                 {
                     OrderStatus.Paid => "used",
-                    OrderStatus.PaymentProcessing => "payment_pending",
+                    OrderStatus.PaymentProcessing when payment == CheckoutPaymentState.None => "reserved",
+                    OrderStatus.PaymentProcessing when payment == CheckoutPaymentState.Dispatched => "payment_pending",
+                    OrderStatus.PaymentProcessing => "reconciliation_required",
                     OrderStatus.PaymentOutcomeUnknown => "reconciliation_required",
                     _ when order.GoldPaymentOutcomeUnknown => "reconciliation_required",
                     _ => "reserved"
                 };
             }
         }
+
+        var previous = loyaltyProfile.PreviousMonthPendingGoldOrderIds ?? [];
+        if (context is not null && previous.Count > 0)
+        {
+            var ids = previous.Select(x => Guid.TryParse(x, out var id) ? id : Guid.Empty)
+                .Where(id => id != Guid.Empty).Select(id => new EntityId<Order>(id)).ToArray();
+            var unresolved = await context.Orders.AsNoTracking()
+                .Where(o => ids.Contains(o.Id) && o.UserId == userId.Value &&
+                    (o.Status == OrderStatus.PaymentProcessing || o.Status == OrderStatus.PaymentOutcomeUnknown ||
+                     o.GoldPaymentOutcomeUnknown || o.GoldCheckoutState == GoldCheckoutState.CompensationPending))
+                .Select(o => o.Id).ToListAsync(ct);
+            previous = unresolved.Select(id => id.Value.ToString()).ToArray();
+        }
+
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var next = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
+        var description = goldReason switch
+        {
+            "available" => "Можна придбати один квиток Premium або VIP за ціною Standard.",
+            "reserved" => "Перевагу GOLD зарезервовано для замовлення.",
+            "payment_pending" => "Перевагу збережено до завершення оплати.",
+            "reconciliation_required" => "Перевіряємо результат платежу. Не сплачуйте повторно.",
+            "used" => "Цього місяця ви вже використали перевагу GOLD.",
+            _ => "Для нової знижки потрібен рівень GOLD."
+        };
 
         return Result.Success(new UserProfileDto(
             user.Id,
@@ -84,7 +117,9 @@ public class GetProfileQueryHandler(
             loyaltyProfile.YearVisits,
             loyaltyProfile.GoldUpgradeAvailable,
             goldReason,
-            loyaltyProfile.PreviousMonthPendingGoldOrderIds ?? []
+            previous,
+            TimeZoneInfo.ConvertTime(next, TimeZoneInfo.FindSystemTimeZoneById("Europe/Kyiv")),
+            description
         ));
     }
 }

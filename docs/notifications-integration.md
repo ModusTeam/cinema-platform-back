@@ -22,7 +22,7 @@
 - **SignalR seat availability / live booking updates remain in CinemaPlatform** (real-time booking coordination, not user notifications).
 - **No external mail delivery** in Development, Test, or Demo — route SMTP strictly to local Mailpit.
 
-## 4. Planned Future Categories (S14 — 12 Categories)
+## 4. Example notification events
 
 1. `loyalty.points_expiring` (active)
 2. `loyalty.tier_upgraded` (active)
@@ -51,3 +51,16 @@ When extracting `CinemaNotifications` into a dedicated service with its own Post
 3. Verify row counts and uniqueness constraints.
 4. Enable `CinemaNotifications` consumers and workers as the **single active delivery owner**.
 5. Never run both CinemaPlatform and `CinemaNotifications` delivery workers concurrently against the same queue.
+
+## 7. Isolated S14 acceptance
+
+The twelve business categories are registration, orders, payments, tickets, sessions, points, tiers, GOLD, achievements, birthdays, security and marketing. Section 4 lists example events within those categories.
+
+1. In CinemaLoyalty set `MONOLITH_REPO` to the absolute CinemaPlatform checkout and run `bun run test:transports`. The runner checks local SMTP routing, runs disposable Compose services, and verifies one delivery for a synthetic address. The message shows 40 points due out of 300. Set `SmtpSettings__SessionsUrl` to the HTTPS session picker or a loopback HTTP address. The test uses a reserved demo domain. Without this setting the link is omitted.
+2. In CinemaPlatform run the command below with PowerShell 7, restored .NET dependencies and a free loopback port 1025. The test simulates a profile update to 260 through the Loyalty client and verifies a stale skip with a reason and no second letter.
+
+```powershell
+./tests/checkout-e2e/mailpit.ps1 -TransportEvidence ../audit-loyalty/.tmp/expiry-transport.json -EvidenceOut ../audit-loyalty/.tmp/expiry-evidence.json
+```
+
+3. Pass the resulting file to `s15-validator.mjs` via `--isolated-evidence`. Use artifacts from the same run. The baseline databases need no artificial delivery records.

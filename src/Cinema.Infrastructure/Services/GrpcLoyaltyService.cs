@@ -80,7 +80,8 @@ public class GrpcLoyaltyService(
                 ? (response.GoldUpgradeAvailable ? "available" : "not_eligible")
                 : response.GoldUpgradeStatusReason,
             string.IsNullOrWhiteSpace(response.GoldUpgradeOrderId) ? null : response.GoldUpgradeOrderId,
-            response.PreviousMonthPendingGoldOrderIds.ToList());
+            response.PreviousMonthPendingGoldOrderIds.ToList(),
+            response.ExpiringPoints);
     }
 
 

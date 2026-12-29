@@ -46,6 +46,20 @@ public sealed class CompensateGoldLossCommandHandler(
         if (!hasGoldLossEvidence)
             throw new InvalidOperationException("Order has no confirmed technical GOLD loss for manual compensation.");
 
+        if (order.GoldTicketId is not Guid ticketId)
+            throw new InvalidOperationException("Missing original GOLD ticket.");
+
+        // Historical loss evidence survives hall deactivation. The owning order was verified above.
+        var ticket = await context.Tickets.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(t =>
+            t.Id == new EntityId<Ticket>(ticketId) && t.OrderId == order.Id && t.SessionId == order.SessionId, ct);
+        if (ticket is not { TicketStatus: TicketStatus.Released, UsedAtUtc: null,
+                SeatClassSnapshot: "Premium" or "VIP", PricingVersionSnapshot: > 0,
+                BasePriceSnapshot: > 0, FormatSurchargeSnapshot: >= 0, EventSurchargeSnapshot: >= 0,
+                StandardPriceSnapshot: > 0 } ||
+            ticket.BasePriceSnapshot + ticket.FormatSurchargeSnapshot + ticket.EventSurchargeSnapshot != order.GoldOriginalTicketPrice ||
+            order.GoldOriginalTicketPrice - ticket.StandardPriceSnapshot != request.Points)
+            throw new InvalidOperationException("Reconcile the original GOLD discount before compensation.");
+
         var result = await adminLoyaltyService.CompensateGoldLossAsync(
             request.CompensationId.Trim(),
             request.UserId,

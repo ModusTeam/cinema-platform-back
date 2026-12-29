@@ -31,6 +31,8 @@ enum AchievementCategory {
   ACHIEVEMENT_CATEGORY_SPECIAL = 5;
   ACHIEVEMENT_CATEGORY_STREAK = 6;
   ACHIEVEMENT_CATEGORY_SECRET = 7;
+  ACHIEVEMENT_CATEGORY_VIP = 8;
+  ACHIEVEMENT_CATEGORY_BULK = 9;
 }
 
 enum AchievementRarity {
@@ -170,6 +172,7 @@ message GetFullProfileResponse {
   string gold_upgrade_status_reason = 11;
   string gold_upgrade_order_id = 12;
   repeated string previous_month_pending_gold_order_ids = 13;
+  int32 expiring_points = 14;
 }
 
 message GetTransactionsRequest {

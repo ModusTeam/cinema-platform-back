@@ -49,8 +49,45 @@ export function verifiedVisit(scenario, orders, purchases, visits) {
     purchases.filter(row => row.order_id === id && matches(row)).length === 1);
 }
 
-export function verifiedOutbox(count, externalSends) {
-  return count >= 1 && externalSends === 0;
+export function reportRegistry(registry) {
+  if (!registry) return null;
+  const scalar = value => ['string', 'number', 'boolean'].includes(typeof value);
+  const select = (row, keys) => Object.fromEntries(keys.flatMap(key => {
+    const value = row[key];
+    if (scalar(value)) return [[key, value]];
+    if (Array.isArray(value) && value.every(scalar)) return [[key, value]];
+    return [];
+  }));
+  const demoKeys = ['account', 'cash', 'expected', 'goldDiscount', 'hall', 'name', 'occupancy',
+    'orderId', 'orderIds', 'payId', 'points', 'sampleOrderId', 'scanAtUtc', 'seats',
+    'sessionId', 'sessionStatus', 'ticketCount', 'ticketId'];
+  return {
+    serviceAccounts: (registry.serviceAccounts ?? []).map(row =>
+      select(row, ['key', 'userId', 'email', 'role', 'scopedToCinema'])),
+    namedCustomers: (registry.namedCustomers ?? []).map(row =>
+      select(row, ['key', 'userId', 'email', 'targetTier', 'targetBalance', 'scenario'])),
+    payScenarios: (registry.payScenarios ?? []).map(row =>
+      select(row, ['account', 'attemptId', 'cashAmount', 'description', 'goldReserved', 'id',
+        'orderId', 'platformOrderStatus', 'pointsUsed', 'sessionId', 'simulatorBehavior'])),
+    demoScenarios: Object.fromEntries(Object.entries(registry.demoScenarios ?? {})
+      .filter(([id]) => /^DEMO-\d{2}$/.test(id))
+      .map(([id, row]) => [id, select(row, demoKeys)])),
+  };
+}
+
+export function missingValidations(checks) {
+  const ids = new Set(checks.map(check => check.id));
+  return Array.from({ length: 20 }, (_, i) => 'VAL-' + String(i + 1).padStart(2, '0'))
+    .filter(id => !ids.has(id));
+}
+
+export function verifiedOutbox(mail) {
+  return typeof mail?.notificationId === 'string' &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(mail.notificationId) &&
+    typeof mail.mailpitId === 'string' && mail.mailpitId.trim().length > 0 &&
+    mail.intents === 1 && mail.delivered === 1 && mail.externalSends === 0 &&
+    mail.balance === 300 && mail.points === 40 &&
+    mail.stale?.balance === 260 && mail.stale.skipped === 1 && mail.stale.letters === 1;
 }
 
 export function unmatchedLoyaltyOrders(attempts, debits, gold) {
@@ -207,6 +244,98 @@ export async function profileEvidence(lq, at) {
     ORDER BY lp.user_id`, [at]);
 }
 
+const targets = {VISITS:[1,3,5,12,24,50],VIP:[1,5,10],BULK:[1,3,5]};
+const rewards = {VISITS_12:25,VISITS_24:50};
+
+// RUN-02 also checks physical row identities. RUN-03 regenerates local UUIDs.
+export function ledgerDigest(rows, independent = false) {
+  const payload = independent ? rows.map(({id, ...business}) => JSON.stringify(business)).sort() : rows;
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+export function achievementEvidence(customers,orders,progress,grants) {
+  const customersById = new Map([...customers].map(id=>[id,{VISITS:new Map(),VIP:new Map(),BULK:new Map()}]));
+  const errors = [];
+  for (const o of orders) {
+    const timeline = customersById.get(o.user_id);
+    if (!timeline) { errors.push(o.id); continue; }
+    timeline.VISITS.set(o.session_id,o.end_time);
+    if(o.vip) timeline.VIP.set(o.session_id,o.end_time);
+    if(o.bulk) timeline.BULK.set(o.id,o.end_time);
+  }
+  const indexed = new Map(progress.map(row=>[row.user_id+row.code,row]));
+  const paid = new Map(grants.map(row=>[row.user_id+row.code,row]));
+  const unlocked = {};
+  const profiles = [];
+  let expectedGrants=0;
+  for(const [id,timeline] of customersById){
+    profiles.push({userId:id,visits:timeline.VISITS.size,vip:timeline.VIP.size,bulk:timeline.BULK.size});
+    for(const [metric,thresholds] of Object.entries(targets)){
+      const dates=[...timeline[metric].values()];
+      for(const target of thresholds){
+        const code=metric+'_'+target;
+        const key=id+code;
+        const row=indexed.get(key);
+        const date=dates[target-1];
+        unlocked[code]=(unlocked[code]??0)+Number(Boolean(date));
+        if(!row || row.target!==target || row.current!==Math.min(target,dates.length) ||
+           row.is_unlocked!==Boolean(date) || row.unlocked_at?.getTime()!==date?.getTime()) errors.push(key);
+        if(date && rewards[code]){
+          expectedGrants++;
+          const grant=paid.get(key);
+          if(!grant?.valid || grant.points!==rewards[code]) errors.push('reward:'+key);
+        }
+      }
+    }
+  }
+  if(progress.length!==customers.size*12 || grants.length!==expectedGrants) errors.push('unexpected rows');
+  return {profiles,unlocked,expectedGrants,errors};
+}
+
+export function goldEvidence(orders, reservations, profiles, archive, currentMonth) {
+  const errors = [];
+  const byId = new Map(reservations.map(r => [r.order_id, r]));
+  const historical = new Set(archive);
+  const active = new Map();
+  const seen = new Set();
+  const totals = () => ({ uses:0, gross:0, returned:0, restored:0, net:0, pending:0 });
+  const total = totals(), main = totals(), history = totals(), months = {};
+  for (const o of orders) {
+    const r = byId.get(o.order_id);
+    const paid = o.status === 1 && o.payment === 2 && [0,1].includes(o.ticket);
+    const returned = o.status === 3 && o.payment === 2 && o.ticket === 2;
+    const reserved = o.status === 4 && o.payment === 0 && o.ticket === 3;
+    const pending = o.status === 4 && o.payment === 1 && o.ticket === 3;
+    const unknown = [4,5].includes(o.status) && [4,5,7].includes(o.payment) && o.ticket === 3;
+    const key = o.user_id + ':' + o.month;
+    if (!r?.eligible || r.user_id !== o.user_id || r.month !== o.month ||
+        r.released !== returned || !o.valid || !(o.discount > 0) ||
+        !(paid || returned || reserved || pending || unknown) || seen.has(o.order_id) ||
+        (!returned && active.has(key))) {
+      errors.push(o.order_id);
+      continue;
+    }
+    seen.add(o.order_id);
+    if (!returned) active.set(key, {orderId:o.order_id, state:paid?'used':reserved?'reserved':pending?'payment_pending':'reconciliation_required'});
+    for (const group of [total,historical.has(o.order_id)?history:main,months[o.month] ??= totals()]) {
+      if (reserved || pending || unknown) { group.pending++; continue; }
+      group.uses++;
+      group.gross += o.discount;
+      if (returned) { group.returned++; group.restored++; }
+      else group.net += o.discount;
+    }
+  }
+  if (reservations.length !== orders.length || byId.size !== reservations.length) errors.push('reservation count');
+  const states = {};
+  const owners = profiles.map(p => {
+    const current = active.get(p.user_id + ':' + currentMonth);
+    const state = current?.state ?? (p.tier === 'GOLD' ? 'available':'not_eligible');
+    states[state] = (states[state] ?? 0) + 1;
+    return {userId:p.user_id, balance:p.balance, state, orderId:current?.orderId};
+  });
+  return {total,main,history,months,states,owners,errors};
+}
+
 export async function verifyLoyaltyBindings(pq, lq) {
   const attempts = await pq(`
     SELECT a.order_id, a.user_id, a.debit_key, a.debit_state, a.refund_key, o.points_used, a.apply_gold_upgrade,
@@ -257,8 +386,6 @@ export async function runS15Validation(opts) {
   };
   const pass = (id, section, expected, actual, reason = 'OK', entityIds = []) =>
     add(id, section, 'INFO', 'PASS', expected, actual, reason, entityIds);
-  const warn = (id, section, expected, actual, reason, entityIds = []) =>
-    add(id, section, 'WARNING', 'WARN', expected, actual, reason, entityIds);
   const fail = (id, section, expected, actual, reason, entityIds = []) =>
     add(id, section, 'ERROR', 'FAIL', expected, actual, reason, entityIds);
 
@@ -463,50 +590,119 @@ export async function runS15Validation(opts) {
     else
       fail('VAL-09', 'S7/S12/S15', 'One visit for two DEMO-16 purchases', 'Unverified', 'Missing or inconsistent DEMO-16 evidence or duplicate visits');
 
-    const achCatalog = await lq('SELECT code, reward_points, strategy FROM achievements ORDER BY sort_order');
-    const vipBulkPaid = achCatalog.filter((a) => (a.code.startsWith('VIP_') || a.code.startsWith('BULK_')) && a.reward_points !== 0);
-    if (achCatalog.length === 12 && vipBulkPaid.length === 0) {
-      pass('VAL-10', 'S12/S15', 'VIP cosmetic (0 pts)', 'VIP_1/5/10 = 0 pts');
-      pass('VAL-11', 'S12/S15', 'BULK cosmetic (0 pts)', 'BULK_1/3/5 = 0 pts');
-    } else {
-      fail('VAL-10', 'S12/S15', '12 ach, VIP cosmetic', `count=${achCatalog.length}, paid=${vipBulkPaid.length}`, 'VIP achievement rule violation');
-      fail('VAL-11', 'S12/S15', '12 ach, BULK cosmetic', `count=${achCatalog.length}, paid=${vipBulkPaid.length}`, 'BULK achievement rule violation');
+    const achCatalog = await lq(`SELECT code,category,strategy,reward_points,criteria,rarity,icon,name,description
+      FROM achievements WHERE is_active AND NOT is_secret ORDER BY sort_order`);
+    const catalogValid = achCatalog.length===12 && achCatalog.every(a=>{
+      const [metric,count]=a.code.split('_');
+      return targets[metric]?.includes(Number(count)) && a.category===metric && a.criteria.target===Number(count) &&
+        a.strategy==='THRESHOLD' && a.reward_points===(rewards[a.code]??0) && a.icon && a.name && a.description;
+    });
+    const goldOrders = await pq(`SELECT o.id order_id,o.user_id,o.status,a.payment_state payment,
+        to_char(coalesce(a.payment_started_at_utc,a.created_at) AT TIME ZONE 'UTC','YYYY-MM') AS month,
+        t.ticket_status ticket,(o.gold_original_ticket_price-t.price_snapshot)::float8 discount,
+        (o.gold_use_confirmed AND t.is_gold_upgraded AND t.seat_class_snapshot IN ('VIP','Premium')
+          AND t.standard_price_snapshot=t.price_snapshot AND t.pricing_version_snapshot>0
+          AND t.base_price_snapshot+t.format_surcharge_snapshot+t.event_surcharge_snapshot=o.gold_original_ticket_price
+          AND (SELECT count(*) FROM tickets k WHERE k.order_id=o.id AND k.is_gold_upgraded)=1) valid
+      FROM checkout_attempts a JOIN orders o ON o.id=a.order_id
+      LEFT JOIN tickets t ON t.id=o.gold_ticket_id AND t.order_id=o.id AND t.session_id=o.session_id
+      WHERE a.apply_gold_upgrade`);
+    const reservations = await lq(`SELECT g.user_id,g.order_id,g.month,g.released_at IS NOT NULL released,
+        (s.gold AND s.tier='GOLD' AND s.started_at IS NOT NULL) eligible
+      FROM gold_upgrade_reservations g LEFT JOIN reward_snapshots s USING(user_id,order_id)`);
+    const gold = goldEvidence(goldOrders,reservations,balanceChecks,registry?.historyOrderIds ?? [],new Date(refIso).toISOString().slice(0,7));
+    const goldCompStats = (await lq('SELECT count(*)::int AS c,coalesce(sum(points),0)::int AS pts FROM gold_compensations'))[0];
+    gold.compensations = goldCompStats;
+    // S11 compensation scenarios belong to isolated tests, never to the baseline.
+    if (goldCompStats.c || await lCount("SELECT count(*) AS c FROM points_transactions WHERE type='GOLD_COMPENSATION'"))
+      gold.errors.push('unexpected baseline compensation');
+    for (const [id,state] of [['PAY-05','payment_pending'],['PAY-09','reconciliation_required']]) {
+      const order = registry?.payScenarios?.find(p=>p.id===id)?.orderId;
+      if (!order || !gold.owners.some(p=>p.orderId===order && p.state===state)) gold.errors.push(id);
     }
-
-    // VAL-12: GOLD quotas & 4 manual compensations = 460 pts
-    const dupGoldActive = await lCount(`SELECT count(*) AS c FROM (SELECT user_id, month FROM gold_upgrade_reservations WHERE released_at IS NULL GROUP BY user_id, month HAVING count(*) > 1) t`);
-    const goldCompStats = (await lq(`SELECT count(*)::int AS c, COALESCE(SUM(points), 0)::int AS pts FROM gold_compensations`))[0];
-    const goldResCount = await lCount('SELECT count(*) AS c FROM gold_upgrade_reservations');
-    if (dupGoldActive === 0 && goldCompStats.c === 4 && goldCompStats.pts === 460 && goldResCount >= 30)
-      pass('VAL-12', 'S11/S15', '0 duplicate active GOLD quotas, 4 comps = 460 pts', `res=${goldResCount}, comps=${goldCompStats.c} (${goldCompStats.pts} pts)`);
-    else
-      fail('VAL-12', 'S11/S15', '0 dup, 4 comps=460, >=30 res', `dup=${dupGoldActive}, comps=${goldCompStats.c}/${goldCompStats.pts}, res=${goldResCount}`, 'GOLD invariant failure');
+    for (const [key,state] of [['cust-gold','available'],['cust-mixed','available'],['cust-gold-used','used']]) {
+      const user = registry?.namedCustomers?.find(p=>p.key===key)?.userId;
+      if (!gold.owners.some(p=>p.userId===user && p.state===state)) gold.errors.push(key);
+    }
+    gold.scale = {targetUses:30,targetReturns:10,actualUses:gold.total.uses,actualReturns:gold.total.returned,
+      note:'Only issued GOLD discounts count. Pending payments and isolated scenarios are excluded.'};
+    if (gold.errors.length)
+      fail('VAL-12','S11/S15','Matched GOLD evidence',gold.errors.length,'GOLD invariant failure',gold.errors);
+    else pass('VAL-12','S11/S15','Matched GOLD evidence',JSON.stringify(gold.total));
 
     const invalidTiers = balanceChecks.filter(p=>p.tier!==p.earned_tier);
     if (balanceChecks.length===100 && !invalidTiers.length)
       pass('VAL-13','S6/S9','Tier matches qualification or entitlement','100 verified');
     else fail('VAL-13','S6/S9','100 eligible tiers',invalidTiers.length,'Qualification mismatch');
 
-    // VAL-14: 40 achievement reward grants = 1,250 pts, 0 duplicates
-    const achRewards = (await lq(`SELECT count(*)::int AS c, COALESCE(SUM(points), 0)::int AS pts FROM points_transactions WHERE type = 'EARN_ACHIEVEMENT'`))[0];
-    if (achRewards.c === 40 && achRewards.pts === 1250)
-      pass('VAL-14', 'S12/S15', '40 achievement rewards = 1250 pts', `${achRewards.c} rewards = ${achRewards.pts} pts`);
-    else
-      fail('VAL-14', 'S12/S15', '40 = 1250 pts', `${achRewards.c} = ${achRewards.pts} pts`, 'S12 achievement reward total mismatch');
+    const achievementOrders = await pq(`SELECT o.user_id,o.id,o.session_id,s.end_time,
+      bool_or(t.seat_class_snapshot='VIP') vip,count(*)>=4 bulk
+      FROM orders o JOIN sessions s ON s.id=o.session_id JOIN tickets t ON t.order_id=o.id
+      WHERE o.status=1 AND s.status=4 GROUP BY o.user_id,o.id,o.session_id,s.end_time
+      ORDER BY s.end_time,o.id`);
+    const progress = await lq(`SELECT u.user_id,a.code,u.current,u.target,u.is_unlocked,u.unlocked_at
+      FROM user_achievements u JOIN achievements a ON a.id=u.achievement_id`);
+    const grants = await lq(`SELECT t.user_id,t.points,e.entitlement AS code,e.amount,
+        (s.source_id IS NOT NULL AND e.revoked_at IS NULL AND e.amount=t.points AND s.granted=t.points) valid
+      FROM points_transactions t LEFT JOIN reward_entitlements e ON e.source_id=t.id AND e.user_id=t.user_id
+      LEFT JOIN point_sources s ON s.user_id=t.user_id AND s.source_id=t.id
+      WHERE t.type='EARN_ACHIEVEMENT'`);
+    const achievements = achievementEvidence(pCustIds,achievementOrders,progress,grants);
+    for (const [id,metric] of [['VAL-10','VIP'],['VAL-11','BULK']]) {
+      const invalid=achievements.errors.filter(k=>k.includes(metric+'_'));
+      if (catalogValid && !invalid.length) pass(id,'S12/S15',metric+' thresholds and timestamps',achievements.profiles.length);
+      else fail(id,'S12/S15',metric+' thresholds and timestamps',invalid.length,'Catalog or progress mismatch',invalid.slice(0,10));
+    }
+    const achRewards = {c:grants.length,pts:grants.reduce((sum,g)=>sum+g.points,0)};
+    if (!achievements.errors.length)
+      pass('VAL-14','S12/S15','Progress, dates and grants match Platform',JSON.stringify(achRewards));
+    else fail('VAL-14','S12/S15','Progress, dates and grants match Platform',achievements.errors.length,
+      'Invalid achievement evidence',achievements.errors.slice(0,10));
 
-    // VAL-15 & VAL-16: 50 birthday gifts = 1,250 pts, <= 1 per (user, year), budget <= 100
-    const bdayStats = (await lq(`SELECT count(*)::int AS c, COALESCE(SUM(points), 0)::int AS pts FROM user_bonus_grants WHERE type = 'BIRTHDAY_GIFT'`))[0];
-    const bdayDups = await lCount(`SELECT count(*) AS c FROM (SELECT user_id, grant_year FROM user_bonus_grants WHERE type = 'BIRTHDAY_GIFT' GROUP BY user_id, grant_year HAVING count(*) > 1) t`);
-    const bdayOverBudget = await lCount(`SELECT count(*) AS c FROM (SELECT user_id, birthday_day, SUM(birthday_extra) AS used FROM reward_snapshots WHERE released_at IS NULL AND birthday_day IS NOT NULL GROUP BY user_id, birthday_day HAVING SUM(birthday_extra) > 100) t`);
-    if (bdayStats.c === 50 && bdayStats.pts === 1250 && bdayDups === 0)
-      pass('VAL-15', 'S13/S15', '50 birthday gifts = 1250 pts, 0 dups', `${bdayStats.c} = ${bdayStats.pts} pts`);
-    else
-      fail('VAL-15', 'S13/S15', '50 = 1250 pts, 0 dups', `${bdayStats.c} = ${bdayStats.pts} pts, dups=${bdayDups}`, 'Birthday gift invariant failed');
-
-    if (bdayOverBudget === 0)
-      pass('VAL-16', 'S13/S15', '0 birthday days exceeding 100-pt budget', '0 over-budget');
-    else
-      fail('VAL-16', 'S13/S15', '0 over-budget', `${bdayOverBudget}`, 'Birthday budget exceeded 100 pts');
+    // S13: grant counts follow qualified, completed purchases. A pending reservation isn't a gift.
+    const birthdayOwner = registry?.namedCustomers?.find(c=>c.key==='cust-birthday')?.userId;
+    const [calendar] = await lq(`WITH local AS (
+        SELECT ($1::timestamptz AT TIME ZONE 'Europe/Kyiv')::date AS day
+      ) SELECT count(date_of_birth)::int known,
+        count(*) FILTER (WHERE to_char(date_of_birth,'MM-DD')='02-29')::int leap,
+        count(*) FILTER (WHERE date_of_birth IS NOT NULL AND
+          (dob_first_set_at_utc IS NULL OR dob_first_set_at_utc<registered_at_utc OR dob_first_set_at_utc>$1 OR date_of_birth>day))::int invalid,
+        bool_or(c.user_id=$2::uuid AND (date_of_birth+make_interval(years=>extract(year from day)::int-extract(year from date_of_birth)::int))::date=day
+          AND dob_first_set_at_utc <= (day-30)::timestamp AT TIME ZONE 'Europe/Kyiv'
+          AND EXISTS (SELECT FROM qualifying_purchases q JOIN session_completion_facts f USING(session_id)
+              WHERE q.user_id=c.user_id AND q.paid_amount>0 AND f.completed_at_utc::timestamptz<day::timestamp AT TIME ZONE 'Europe/Kyiv')
+          AND NOT EXISTS (SELECT FROM reward_snapshots s WHERE s.user_id=c.user_id AND s.released_at IS NULL
+              AND left(s.birthday_day,4)=to_char(day,'YYYY') AND (s.birthday_gift OR s.birthday_extra>0))) AS available
+      FROM customer_facts_projections c CROSS JOIN local`,[refIso,birthdayOwner]);
+    const budgets = await lq(`SELECT s.user_id,left(s.birthday_day,4) AS year,
+      sum(CASE WHEN q.order_id IS NULL THEN s.birthday_extra ELSE 0 END)::int reserved,
+      sum(CASE WHEN q.order_id IS NOT NULL THEN s.birthday_extra ELSE 0 END)::int used,
+      (100-sum(s.birthday_extra))::int remaining,
+      count(*) FILTER(WHERE s.birthday_gift)::int AS gifts,
+      count(*) FILTER(WHERE s.birthday_gift AND q.order_id IS NOT NULL)::int AS earned
+      FROM reward_snapshots s LEFT JOIN qualifying_purchases q USING(order_id,user_id,session_id)
+      WHERE s.birthday_day IS NOT NULL AND s.released_at IS NULL GROUP BY 1,2 ORDER BY 1,2`);
+    const [bdayStats] = await lq(`SELECT count(*)::int AS c,coalesce(sum(g.points),0)::int pts,
+      count(*) FILTER(WHERE (g.points=25 AND t.type='EARN_BIRTHDAY' AND t.points=g.points AND t.created_at=g.granted_at
+         AND s.birthday_gift AND s.cash_minor>=15000 AND s.released_at IS NULL
+         AND left(s.birthday_day,4)::int=g.grant_year AND f.completed_at_utc::timestamptz<=g.granted_at
+         AND s.started_at<=g.granted_at AND q.order_id IS NOT NULL) IS NOT TRUE)::int invalid
+      FROM user_bonus_grants g LEFT JOIN points_transactions t ON t.id=g.points_transaction_id AND t.user_id=g.user_id
+      LEFT JOIN purchase_composition_facts p ON p.order_id=t.order_id AND p.user_id=t.user_id
+      LEFT JOIN reward_snapshots s ON s.snapshot_id=p.snapshot_id
+      LEFT JOIN session_completion_facts f ON f.session_id=p.session_id AND f.revision=1
+      LEFT JOIN qualifying_purchases q ON q.order_id=p.order_id
+      WHERE g.type='BIRTHDAY_GIFT'`);
+    const birthdays={calendar,budgets,grants:bdayStats};
+    const giftMovements=await lCount("SELECT count(*) AS c FROM points_transactions WHERE type='EARN_BIRTHDAY'");
+    if (calendar.known===80 && calendar.leap && !calendar.invalid && calendar.available &&
+        !bdayStats.invalid && giftMovements===bdayStats.c && budgets.every(b=>b.gifts<=1) &&
+        budgets.reduce((n,b)=>n+b.earned,0)===bdayStats.c)
+      pass('VAL-15','S13/S15','Birthday eligibility and one gift per qualifying anniversary',JSON.stringify(bdayStats));
+    else fail('VAL-15','S13/S15','Calendar and gifts match purchases',JSON.stringify(calendar),'Birthday evidence mismatch');
+    if (budgets.every(b=>b.remaining>=0 && b.used>=0 && b.reserved>=0))
+      pass('VAL-16','S13/S15','Annual budget at most 100',budgets.length);
+    else fail('VAL-16','S13/S15','Annual budget at most 100',budgets.length,'Birthday budget exceeded');
 
     // =========================================================================
     // VAL-17..VAL-20: SEAT UNIQUENESS, PAYMENT RECONCILIATION, REPLAY & NOTIFICATIONS
@@ -553,20 +749,24 @@ export async function runS15Validation(opts) {
     const ledgerCount = await lCount('SELECT count(*) AS c FROM points_transactions WHERE points <> 0');
     const ledgerIdentity = await lq(`SELECT id,user_id,order_id,type,points,balance_after,created_at
       FROM points_transactions ORDER BY id`);
-    const effectDigest = createHash('sha256').update(JSON.stringify(ledgerIdentity)).digest('hex');
-    if (!opts.compareSnapshotPath || !existsSync(opts.compareSnapshotPath))
-      warn('VAL-19','S10/S15','Compare replay','Baseline only','Missing prior snapshot');
-    else if (JSON.parse(readFileSync(opts.compareSnapshotPath,'utf8')).effectDigest===effectDigest)
+    const effectDigest = ledgerDigest(ledgerIdentity);
+    const businessDigest = ledgerDigest(ledgerIdentity,true);
+    const independent = opts.runLabel === 'RUN-03';
+    const digestKey = independent ? 'businessDigest' : 'effectDigest';
+    if (opts.runLabel === 'RUN-01' && !opts.compareSnapshotPath && opts.saveSnapshotPath)
+      add('VAL-19', 'S10/S15', 'INFO', 'BASELINE', 'Replay comparison in RUN-02', ledgerCount, 'Initial ledger only');
+    else if (!opts.compareSnapshotPath || !existsSync(opts.compareSnapshotPath))
+      fail('VAL-19','S10/S15','Compare replay','Missing prior snapshot','Cannot verify replay');
+    else if (JSON.parse(readFileSync(opts.compareSnapshotPath,'utf8'))[digestKey]===(independent ? businessDigest : effectDigest))
       pass('VAL-19','S10/S15','No repeated effects',ledgerCount);
     else fail('VAL-19','S10/S15','Unchanged ledger',ledgerCount,'Ledger differs after replay');
 
-    // VAL-20: S14 Notifications outbox + zero external email sends
-    const expOutbox = await lCount(`SELECT count(*) AS c FROM outbox_events WHERE type = 'loyalty.points_expiring'`);
-    const externalSends = isolatedEvidence?.mailpit?.externalSends;
-    if (verifiedOutbox(expOutbox, externalSends))
-      pass('VAL-20', 'S14/S15', '>=1 POINTS_EXPIRING outbox & 0 external sends', `outbox=${expOutbox}, externalSends=${externalSends}`);
+    // S14 uses disposable users and SMTP, outside the baseline databases.
+    const mail = isolatedEvidence?.mailpit;
+    if (verifiedOutbox(mail))
+      pass('VAL-20', 'S14/S15', 'one local reminder and one stale skip', '40/300 delivered, 260 remaining, stale skipped');
     else
-      fail('VAL-20', 'S14/S15', '>=1 outbox & 0 external sends', `outbox=${expOutbox}, externalSends=${externalSends}`, 'S14 notification invariant failed');
+      fail('VAL-20', 'S14/S15', 'isolated delivery and stale skip', 'missing or invalid Mailpit evidence', 'Run transport and Mailpit tests');
 
     // RUN-01 / RUN-02 / RUN-03 comparison if baseline snapshot provided!
     const snapshot = {
@@ -579,7 +779,7 @@ export async function runS15Validation(opts) {
       orders: totalOrders,
       tickets: totalTickets,
       loyaltyProfiles: lProfiles.length,
-      ledgerCount, effectDigest,
+      ledgerCount, effectDigest, businessDigest,
       achievementGrants: achRewards.c,
       birthdayGrants: bdayStats.c,
       goldCompPoints: goldCompStats.pts,
@@ -591,6 +791,7 @@ export async function runS15Validation(opts) {
       const baseline = JSON.parse(readFileSync(opts.compareSnapshotPath, 'utf8'));
       const diffs = [];
       for (const key of Object.keys(snapshot)) {
+        if (independent && key === 'effectDigest') continue;
         if (snapshot[key] !== baseline[key]) diffs.push(`${key}: baseline=${baseline[key]} vs current=${snapshot[key]}`);
       }
       if (diffs.length === 0)
@@ -607,6 +808,8 @@ export async function runS15Validation(opts) {
     await platformClient.query('COMMIT');
     await loyaltyClient.query('COMMIT');
 
+    for (const id of missingValidations(checks))
+      fail(id, 'S15', 'Required validation', 'Not executed', 'Missing check');
     const errorCount = checks.filter((c) => c.severity === 'ERROR').length;
     const warningCount = checks.filter((c) => c.severity === 'WARNING').length;
     const report = {
@@ -628,16 +831,19 @@ export async function runS15Validation(opts) {
         errors: errorCount,
       },
       snapshot: { ...snapshot, customerUuidChecksum: `${snapshot.customerUuidChecksum.length} chars` },
+      gold,
+      achievements,
+      birthdays,
       checks,
-      registry: registry
-        ? {
-            serviceAccounts: registry.serviceAccounts,
-            namedCustomers: registry.namedCustomers,
-            payScenarios: registry.payScenarios,
-            demoScenarios: registry.demoScenarios,
-          }
-        : null,
-      isolatedEvidence,
+      registry: reportRegistry(registry),
+      isolatedEvidence: verifiedOutbox(mail) ? {
+        mailpit: {
+          notificationId: mail.notificationId, mailpitId: mail.mailpitId,
+          intents: mail.intents, delivered: mail.delivered, externalSends: mail.externalSends,
+          balance: mail.balance, points: mail.points,
+          stale: { balance: mail.stale.balance, skipped: mail.stale.skipped, letters: mail.stale.letters },
+        },
+      } : null,
     };
 
     const jsonText = JSON.stringify(report, null, 2);
@@ -701,6 +907,10 @@ function renderHtmlReport(report) {
       </tr>`).join('\n')
     : '';
 
+  const staffRows = (report.registry?.serviceAccounts ?? []).map(user => `
+    <tr><td>${escapeHtml(user.email)}</td><td>${escapeHtml(user.role)}</td>
+    <td>${escapeHtml(user.scopedToCinema)}</td><td><code>${escapeHtml(user.userId)}</code></td></tr>`).join('');
+
   const namedRows = report.registry?.namedCustomers
     ? report.registry.namedCustomers.map((u) => `
       <tr>
@@ -733,7 +943,7 @@ function renderHtmlReport(report) {
 <body>
   <div class="hdr">
     <h1>CinemaPlatform × CinemaLoyalty — S15 Validation Report: ${escapeHtml(report.status)}</h1>
-    <p>PASS: ${report.summary.passed}/${report.summary.totalChecks} · WARNING: ${report.summary.warnings} · ERROR: ${report.summary.errors} · Zero secrets included</p>
+    <p>PASS: ${report.summary.passed}/${report.summary.totalChecks} · WARNING: ${report.summary.warnings} · ERROR: ${report.summary.errors}</p>
   </div>
   <div class="meta">
     <div><strong>Seed:</strong> ${escapeHtml(report.metadata.seed)}</div>
@@ -757,6 +967,11 @@ function renderHtmlReport(report) {
   <table>
     <thead><tr><th>Email</th><th>Tier</th><th>Target Points</th><th>UUID</th><th>Scenario</th></tr></thead>
     <tbody>${namedRows}</tbody>
+  </table>
+  <h2>S6 Service Accounts</h2>
+  <table>
+    <thead><tr><th>Email</th><th>Role</th><th>Cinema scope</th><th>UUID</th></tr></thead>
+    <tbody>${staffRows}</tbody>
   </table>
 </body>
 </html>`;

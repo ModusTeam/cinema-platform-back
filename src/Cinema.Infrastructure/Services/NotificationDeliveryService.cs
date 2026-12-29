@@ -50,7 +50,8 @@ public sealed class NotificationDeliveryService(
     INotificationEmailSender emailSender,
     ILoyaltyService loyaltyService,
     ILogger<NotificationDeliveryService> logger,
-    TimeProvider? timeProvider = null) : INotificationDeliveryService
+    TimeProvider? timeProvider = null,
+    IOptions<SmtpSettings>? smtp = null) : INotificationDeliveryService
 {
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
     private DateTime UtcNow() => (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
@@ -177,7 +178,9 @@ public sealed class NotificationDeliveryService(
 
         // D7 relevance check: verify current available balance before sending reminder.
         var profile = await loyaltyService.GetUserLoyaltyProfileAsync(delivery.UserId, ct);
-        int currentPoints = profile.Balance;
+        int currentPoints = profile.ExpiringPoints > 0
+            ? Math.Min(profile.Balance, profile.ExpiringPoints)
+            : profile.Balance;
         if (currentPoints <= 0 || !DateTimeOffset.TryParse(profile.BalanceExpiresAt,
                 System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var expiry)
             || expiry.UtcDateTime != payload.ExpiresAt || payload.ExpiresAt <= UtcNow())
@@ -194,16 +197,21 @@ public sealed class NotificationDeliveryService(
             return await SaveOwnedAsync(delivery, ct);
         }
 
-        int pointsToDisplay = Math.Min(payload.Points, currentPoints);
+        int pointsToDisplay = profile.ExpiringPoints > 0 ? currentPoints : Math.Min(payload.Points, currentPoints);
         var subject = "Ваші бали лояльності скоро згорять!";
         var body = $"""
             Привіт, {user.FirstName}!
 
+            Баланс: {profile.Balance} балів.
             Нагадуємо, що ваші {pointsToDisplay} бонусних балів згорять {payload.ExpiresAt:dd.MM.yyyy}.
             Встигніть використати їх на найближчий сеанс!
 
             Ваш кінотеатр.
             """;
+
+        if (smtp?.Value.SessionsUrl is { IsAbsoluteUri: true } sessions &&
+            (sessions.Scheme == Uri.UriSchemeHttps || (sessions.IsLoopback && sessions.Scheme == Uri.UriSchemeHttp)))
+            body += $"\n\nВибрати сеанс: {sessions.AbsoluteUri}";
 
         var beforeSend = UtcNow();
         if (payload.ExpiresAt <= beforeSend || !await context.NotificationDeliveries.AsNoTracking()

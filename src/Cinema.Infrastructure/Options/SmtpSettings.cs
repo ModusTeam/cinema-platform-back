@@ -7,5 +7,6 @@ public class SmtpSettings
     public int Port { get; set; } = 587;
     public string Username { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
+    public Uri? SessionsUrl { get; set; }
     public string SenderEmail { get; set; } = string.Empty;
 }

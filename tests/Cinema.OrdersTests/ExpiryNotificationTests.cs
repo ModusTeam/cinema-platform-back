@@ -19,6 +19,52 @@ namespace Cinema.OrdersTests;
 public class ExpiryNotificationTests
 {
     [Fact]
+    public async Task Mailpit_receives_only_the_next_expiring_amount_and_skips_spent_points()
+    {
+        if (Environment.GetEnvironmentVariable("CINEMA_TEST_MAILPIT") != "loopback")
+            Assert.Skip("Run tests/checkout-e2e/mailpit.ps1 with disposable loopback Mailpit.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        const string recipient = "expiring@demo.example";
+        context.Users.Add(new User { Id = userId, FirstName = "Тест", UserName = recipient, Email = recipient });
+        await context.SaveChangesAsync(ct);
+        var now = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var clock = new MutableClock(now);
+        var deadline = now.AddDays(1);
+        var loyalty = Substitute.For<ILoyaltyService>();
+        var profile = new LoyaltyProfileDto(300, 300, 300, 1, "SILVER", null, deadline.ToString("O"), false, false,
+            ExpiringPoints: 40);
+        loyalty.GetUserLoyaltyProfileAsync(userId, Arg.Any<CancellationToken>()).Returns(_ => profile);
+        var sender = new SmtpNotificationEmailSender(Microsoft.Extensions.Options.Options.Create(
+            new Cinema.Infrastructure.Options.SmtpSettings
+            {
+                Host = "127.0.0.1", Port = 1025, SenderEmail = "cinema@demo.example"
+            }));
+        var service = new NotificationDeliveryService(context, sender, loyalty,
+            NullLogger<NotificationDeliveryService>.Instance, clock);
+        var consumer = new PointsExpiringConsumer(service, NullLogger<PointsExpiringConsumer>.Instance);
+        async Task Deliver(Guid id)
+        {
+            var payload = new PointsExpiringPayload(userId, 40, deadline, id, "30d");
+            var message = Substitute.For<ConsumeContext<PointsExpiringMessage>>();
+            message.Message.Returns(new PointsExpiringMessage("loyalty.points_expiring", payload));
+            await consumer.Consume(message);
+            await consumer.Consume(message);
+            await service.ProcessDueDeliveriesAsync(ct);
+        }
+        await Deliver(Guid.NewGuid());
+        profile = profile with { Balance = 260, BalanceExpiresAt = now.AddDays(3).ToString("O"), ExpiringPoints = 35 };
+        await Deliver(Guid.NewGuid());
+        var deliveries = await context.NotificationDeliveries.ToListAsync(ct);
+        deliveries.Should().HaveCount(2);
+        deliveries.Count(d => d.Status == NotificationDeliveryStatus.Delivered).Should().Be(1);
+        deliveries.Single(d => d.Status == NotificationDeliveryStatus.SkippedStale)
+            .LastError.Should().Be("Balance is empty or its expiry changed.");
+    }
+
+    [Fact]
     public async Task ExpiryDeliveryRetry_Deduplicates_Retries_Quarantines_And_ManualReplays_With_Relevance_Check()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -39,13 +85,13 @@ public class ExpiryNotificationTests
         var emailSender = Substitute.For<INotificationEmailSender>();
         var loyalty = Substitute.For<ILoyaltyService>();
         loyalty.GetUserLoyaltyProfileAsync(userId, Arg.Any<CancellationToken>())
-            .Returns(new LoyaltyProfileDto(300, 300, 300, 1, "SILVER", null, expiresAt.ToString("O"), false, false));
+            .Returns(new LoyaltyProfileDto(300, 300, 300, 1, "SILVER", null, expiresAt.ToString("O"), false, false, ExpiringPoints: 40));
 
         var service = new NotificationDeliveryService(
             context, emailSender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);
         var consumer = new PointsExpiringConsumer(service, NullLogger<PointsExpiringConsumer>.Instance);
 
-        var payload = new PointsExpiringPayload(userId, 300, expiresAt, notificationId, "30d");
+        var payload = new PointsExpiringPayload(userId, 30, expiresAt, notificationId, "30d");
         var consumeCtx = Substitute.For<ConsumeContext<PointsExpiringMessage>>();
         consumeCtx.Message.Returns(new PointsExpiringMessage("loyalty.points_expiring", payload));
         consumeCtx.CancellationToken.Returns(ct);
@@ -74,7 +120,7 @@ public class ExpiryNotificationTests
 
         // SMTP recovers -> operator triggers manual replay -> succeeds once and delivers email.
         int sentCount = 0;
-        emailSender.SendAsync("olena@cinema.test", Arg.Any<string>(), Arg.Is<string>(b => b.Contains("300")), Arg.Any<CancellationToken>())
+        emailSender.SendAsync("olena@cinema.test", Arg.Any<string>(), Arg.Is<string>(b => b.Contains("40 бонусних балів")), Arg.Any<CancellationToken>())
             .Returns(_ => { sentCount++; return Task.CompletedTask; });
 
         var replayed = await service.ManualReplayAsync(quarantined.Id, ct);
@@ -84,11 +130,14 @@ public class ExpiryNotificationTests
         var delivered = await context.NotificationDeliveries.SingleAsync(ct);
         delivered.Status.Should().Be(NotificationDeliveryStatus.Delivered);
         delivered.DeliveredAtUtc.Should().NotBeNull();
+        await emailSender.Received().SendAsync("olena@cinema.test", Arg.Any<string>(),
+            Arg.Is<string>(body => body.Contains("40 бонусних балів")), Arg.Any<CancellationToken>());
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(300)]
+    [InlineData(260)]
     public async Task ExpiryDelivery_Skips_Zero_Or_Extended_Balance(int balance)
     {
         var ct = TestContext.Current.CancellationToken;
