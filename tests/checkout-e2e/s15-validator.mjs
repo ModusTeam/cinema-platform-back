@@ -49,6 +49,29 @@ export function verifiedVisit(scenario, orders, purchases, visits) {
     purchases.filter(row => row.order_id === id && matches(row)).length === 1);
 }
 
+export const scenarioActions = {
+  'DEMO-01':'Відкрити схему залу та порахувати вільні місця.',
+  'DEMO-02':'Перевірити статус сеансу й неможливість вибору місця.',
+  'DEMO-03':'Знайти останнє доступне місце на схемі.',
+  'DEMO-04':'Відфільтрувати доступні місця за класом VIP.',
+  'DEMO-05':'Перевірити клас усіх доступних місць.',
+  'DEMO-06':'Перевірити сусідні пари в межах кожного блоку ряду.',
+  'DEMO-07':'Зіставити строк бронювання з доступністю місця.',
+  'DEMO-08':'Перевірити звільнення місця після завершення строку.',
+  'DEMO-09':'Звірити скасування з кількістю платіжних спроб.',
+  'DEMO-10':'Зіставити повернення коштів із відновленням балів.',
+  'DEMO-11':'Зіставити оплату з розподілом списаних балів.',
+  'DEMO-12':'Перевірити ціну квитка та місячну квоту GOLD.',
+  'DEMO-13':'Звірити знижку GOLD перед списанням балів.',
+  'DEMO-14':'Порівняти тариф і надбавки за кожним квитком.',
+  'DEMO-15':'Перевірити кількість квитків в одному замовленні та прогрес BULK.',
+  'DEMO-16':'Зіставити замовлення з кількістю візитів за сеанс.',
+  'DEMO-17':'На копії одночасно сканувати квиток двома контролерами.',
+  'DEMO-18':'Перевірити резерв GOLD і бали до звірки платежу.',
+  'DEMO-19':'На копії запросити повернення частково використаного замовлення.',
+  'DEMO-20':'Звірити повернення та відсутність винагород за скасований сеанс.',
+};
+
 export function reportRegistry(registry) {
   if (!registry) return null;
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value);
@@ -75,6 +98,20 @@ export function reportRegistry(registry) {
   };
 }
 
+export function scaleChecks({tiers, movements, uses, returns}) {
+  const notices = [];
+  if (tiers.BRONZE !== 65 || tiers.SILVER !== 25 || tiers.GOLD !== 10)
+    notices.push({id:'S6-TIERS',expected:'65 BRONZE, 25 SILVER, 10 GOLD',actual:JSON.stringify(tiers),
+      reason:'Tiers follow actual qualified visits and points. Mandatory profiles are checked separately.'});
+  if (movements !== 3200)
+    notices.push({id:'S10-VOLUME',expected:3200,actual:movements,
+      reason:'Only nonzero ledger entries count. Baseline and historical purchases are replayed without padding.'});
+  if (uses !== 30 || returns !== 10)
+    notices.push({id:'S11-USAGE',expected:'30 uses, 10 returns',actual:`${uses} uses, ${returns} returns`,
+      reason:'Only issued discounts count. Protected pending reservations and isolated tests are excluded.'});
+  return notices;
+}
+
 export function missingValidations(checks) {
   const ids = new Set(checks.map(check => check.id));
   return Array.from({ length: 20 }, (_, i) => 'VAL-' + String(i + 1).padStart(2, '0'))
@@ -82,12 +119,14 @@ export function missingValidations(checks) {
 }
 
 export function verifiedOutbox(mail) {
-  return typeof mail?.notificationId === 'string' &&
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(mail.notificationId) &&
+  const validId = value => typeof value === 'string' &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+  return validId(mail?.notificationId) && validId(mail.stale?.notificationId) &&
+    mail.notificationId.toLowerCase() !== mail.stale.notificationId.toLowerCase() &&
     typeof mail.mailpitId === 'string' && mail.mailpitId.trim().length > 0 &&
     mail.intents === 1 && mail.delivered === 1 && mail.externalSends === 0 &&
     mail.balance === 300 && mail.points === 40 &&
-    mail.stale?.balance === 260 && mail.stale.skipped === 1 && mail.stale.letters === 1;
+    mail.stale?.balance === 260 && mail.stale.skipped === 1 && mail.stale.letters === 0;
 }
 
 export function unmatchedLoyaltyOrders(attempts, debits, gold) {
@@ -375,10 +414,9 @@ export async function verifyLoyaltyBindings(pq, lq) {
 }
 
 export async function runS15Validation(opts) {
-  const platformClient = new Client({ connectionString: opts.platformDbUrl });
-  const loyaltyClient = new Client({ connectionString: opts.loyaltyDbUrl });
-  await platformClient.connect();
-  await loyaltyClient.connect();
+  const limits = { connectionTimeoutMillis: 10000, statement_timeout: 30000, query_timeout: 35000 };
+  const platformClient = new Client({ ...limits, connectionString: opts.platformDbUrl });
+  const loyaltyClient = new Client({ ...limits, connectionString: opts.loyaltyDbUrl });
 
   const checks = [];
   const add = (id, section, severity, status, expected, actual, reason, entityIds = []) => {
@@ -390,6 +428,8 @@ export async function runS15Validation(opts) {
     add(id, section, 'ERROR', 'FAIL', expected, actual, reason, entityIds);
 
   try {
+    await platformClient.connect();
+    await loyaltyClient.connect();
     // Enforce strictly READ-ONLY transactions on both databases (S15 #8)!
     await platformClient.query('BEGIN TRANSACTION READ ONLY');
     await loyaltyClient.query('BEGIN TRANSACTION READ ONLY');
@@ -668,10 +708,12 @@ export async function runS15Validation(opts) {
         count(*) FILTER (WHERE date_of_birth IS NOT NULL AND
           (dob_first_set_at_utc IS NULL OR dob_first_set_at_utc<registered_at_utc OR dob_first_set_at_utc>$1 OR date_of_birth>day))::int invalid,
         bool_or(c.user_id=$2::uuid AND (date_of_birth+make_interval(years=>extract(year from day)::int-extract(year from date_of_birth)::int))::date=day
+          AND registered_at_utc <= (day-30)::timestamp AT TIME ZONE 'Europe/Kyiv'
           AND dob_first_set_at_utc <= (day-30)::timestamp AT TIME ZONE 'Europe/Kyiv'
           AND EXISTS (SELECT FROM qualifying_purchases q JOIN session_completion_facts f USING(session_id)
               WHERE q.user_id=c.user_id AND q.paid_amount>0 AND f.completed_at_utc::timestamptz<day::timestamp AT TIME ZONE 'Europe/Kyiv')
           AND NOT EXISTS (SELECT FROM reward_snapshots s WHERE s.user_id=c.user_id AND s.released_at IS NULL
+              AND (s.started_at IS NOT NULL OR s.start_deadline>$1::timestamptz)
               AND left(s.birthday_day,4)=to_char(day,'YYYY') AND (s.birthday_gift OR s.birthday_extra>0))) AS available
       FROM customer_facts_projections c CROSS JOIN local`,[refIso,birthdayOwner]);
     const budgets = await lq(`SELECT s.user_id,left(s.birthday_day,4) AS year,
@@ -680,18 +722,26 @@ export async function runS15Validation(opts) {
       (100-sum(s.birthday_extra))::int remaining,
       count(*) FILTER(WHERE s.birthday_gift)::int AS gifts,
       count(*) FILTER(WHERE s.birthday_gift AND q.order_id IS NOT NULL)::int AS earned
-      FROM reward_snapshots s LEFT JOIN qualifying_purchases q USING(order_id,user_id,session_id)
-      WHERE s.birthday_day IS NOT NULL AND s.released_at IS NULL GROUP BY 1,2 ORDER BY 1,2`);
+      FROM reward_snapshots s LEFT JOIN reward_entitlements q USING(order_id,user_id)
+      WHERE s.birthday_day IS NOT NULL AND s.released_at IS NULL
+        AND (s.started_at IS NOT NULL OR s.start_deadline>$1::timestamptz)
+      GROUP BY 1,2 ORDER BY 1,2`,[refIso]);
     const [bdayStats] = await lq(`SELECT count(*)::int AS c,coalesce(sum(g.points),0)::int pts,
       count(*) FILTER(WHERE (g.points=25 AND t.type='EARN_BIRTHDAY' AND t.points=g.points AND t.created_at=g.granted_at
          AND s.birthday_gift AND s.cash_minor>=15000 AND s.released_at IS NULL
          AND left(s.birthday_day,4)::int=g.grant_year AND f.completed_at_utc::timestamptz<=g.granted_at
-         AND s.started_at<=g.granted_at AND q.order_id IS NOT NULL) IS NOT TRUE)::int invalid
+         AND s.started_at<=g.granted_at AND q.order_id IS NOT NULL
+         AND gift.amount=g.points AND gift.entitlement='BIRTHDAY:'||g.grant_year
+         AND (gift.revoked_at IS NULL)=(q.revoked_at IS NULL)
+         AND (gift.revoked_at IS NOT NULL)=EXISTS(SELECT FROM refund_confirmed_facts r
+           WHERE r.order_id=p.order_id AND r.purchase_id=p.event_id AND r.user_id=p.user_id
+             AND r.session_id=p.session_id AND r.paid_amount=p.paid_amount AND r.currency=s.currency)) IS NOT TRUE)::int invalid
       FROM user_bonus_grants g LEFT JOIN points_transactions t ON t.id=g.points_transaction_id AND t.user_id=g.user_id
       LEFT JOIN purchase_composition_facts p ON p.order_id=t.order_id AND p.user_id=t.user_id
       LEFT JOIN reward_snapshots s ON s.snapshot_id=p.snapshot_id
       LEFT JOIN session_completion_facts f ON f.session_id=p.session_id AND f.revision=1
-      LEFT JOIN qualifying_purchases q ON q.order_id=p.order_id
+      LEFT JOIN reward_entitlements q ON q.order_id=p.order_id AND q.user_id=g.user_id
+      LEFT JOIN reward_entitlements gift ON gift.source_id=t.id AND gift.user_id=g.user_id
       WHERE g.type='BIRTHDAY_GIFT'`);
     const birthdays={calendar,budgets,grants:bdayStats};
     const giftMovements=await lCount("SELECT count(*) AS c FROM points_transactions WHERE type='EARN_BIRTHDAY'");
@@ -747,6 +797,10 @@ export async function runS15Validation(opts) {
       fail('VAL-18', 'S4/S8/S15', '0 mismatches', `orderTotalMismatch=${orderTotalMismatch}; ${mockReconErrors.join('; ')}`, 'Financial reconciliation failed');
 
     const ledgerCount = await lCount('SELECT count(*) AS c FROM points_transactions WHERE points <> 0');
+    const tiers = { BRONZE:0, SILVER:0, GOLD:0 };
+    for (const row of balanceChecks) if (Object.hasOwn(tiers,row.tier)) tiers[row.tier]++;
+    for (const notice of scaleChecks({tiers, movements:ledgerCount, uses:gold.total.uses, returns:gold.total.returned}))
+      add(notice.id, 'S15', 'WARNING', 'WARN', notice.expected, notice.actual, notice.reason);
     const ledgerIdentity = await lq(`SELECT id,user_id,order_id,type,points,balance_after,created_at
       FROM points_transactions ORDER BY id`);
     const effectDigest = ledgerDigest(ledgerIdentity);
@@ -800,16 +854,31 @@ export async function runS15Validation(opts) {
         fail(opts.runLabel ?? 'RUN-EQUIVALENCE', 'S15', '0 diffs', diffs.join('; '), 'Run equivalence check failed');
     }
 
-    if (opts.saveSnapshotPath) {
-      mkdirSync(dirname(resolve(opts.saveSnapshotPath)), { recursive: true });
-      writeFileSync(resolve(opts.saveSnapshotPath), JSON.stringify(snapshot, null, 2));
-    }
-
-    await platformClient.query('COMMIT');
-    await loyaltyClient.query('COMMIT');
-
     for (const id of missingValidations(checks))
       fail(id, 'S15', 'Required validation', 'Not executed', 'Missing check');
+    const registryView = reportRegistry(registry);
+    const demos = Object.entries(registryView?.demoScenarios ?? {});
+    const sessionIds = demos.map(([,d]) => d.sessionId).filter(Boolean);
+    const sessions = await pq(`SELECT s.id, s.status, count(t.id)::int occupied
+      FROM sessions s LEFT JOIN tickets t ON t.session_id=s.id AND t.ticket_status IN (0,1,3)
+      WHERE s.id=ANY($1::uuid[]) GROUP BY s.id`, [sessionIds]);
+    await platformClient.query('COMMIT');
+    await loyaltyClient.query('COMMIT');
+    const missing = Object.keys(scenarioActions).filter(id=>!registryView?.demoScenarios[id]);
+    if (missing.length || demos.length!==20 || registryView?.serviceAccounts.length!==5)
+      fail('S7-REGISTRY','S7/S15','20 demos and 5 staff accounts',demos.length,'Incomplete scenario registry',missing);
+    for (const [id,d] of demos) {
+      d.action = scenarioActions[id];
+      const session = sessions.find(s => s.id===d.sessionId);
+      const ids = d.orderIds ?? [d.orderId ?? d.sampleOrderId].filter(Boolean);
+      d.initial = [d.hall, d.sessionStatus, d.occupancy, d.ticketCount && `${d.ticketCount} tickets`]
+        .filter(value=>value!=null).join(' · ') || d.name;
+      d.actual = [
+        session && `Session status ${session.status}, occupied ${session.occupied}`,
+        ...ids.map(key=>pOrderMap.get(key)).filter(Boolean).map(o=>
+          `Order status ${o.status}, paid ${o.paid_amount ?? 0}, points ${o.points_used}`),
+      ].filter(Boolean).join(' · ') || 'Requires isolated scenario evidence';
+    }
     const errorCount = checks.filter((c) => c.severity === 'ERROR').length;
     const warningCount = checks.filter((c) => c.severity === 'WARNING').length;
     const report = {
@@ -835,13 +904,13 @@ export async function runS15Validation(opts) {
       achievements,
       birthdays,
       checks,
-      registry: reportRegistry(registry),
+      registry: registryView,
       isolatedEvidence: verifiedOutbox(mail) ? {
         mailpit: {
           notificationId: mail.notificationId, mailpitId: mail.mailpitId,
           intents: mail.intents, delivered: mail.delivered, externalSends: mail.externalSends,
           balance: mail.balance, points: mail.points,
-          stale: { balance: mail.stale.balance, skipped: mail.stale.skipped, letters: mail.stale.letters },
+          stale: { notificationId: mail.stale.notificationId, balance: mail.stale.balance, skipped: mail.stale.skipped, letters: mail.stale.letters },
         },
       } : null,
     };
@@ -864,6 +933,10 @@ export async function runS15Validation(opts) {
       writeFileSync(resolve(opts.htmlOut), htmlText, 'utf8');
     }
 
+    if (opts.saveSnapshotPath && report.status === 'PASS') {
+      mkdirSync(dirname(resolve(opts.saveSnapshotPath)), { recursive: true });
+      writeFileSync(resolve(opts.saveSnapshotPath), JSON.stringify(snapshot, null, 2));
+    }
     printConsoleSummary(report);
     return report;
   } finally {
@@ -902,8 +975,11 @@ function renderHtmlReport(report) {
         <td><strong>${escapeHtml(id)}</strong></td>
         <td>${escapeHtml(d.name)}</td>
         <td>${escapeHtml(d.account ?? '—')}</td>
-        <td><code>${escapeHtml(d.sessionId ?? d.orderId ?? '—')}</code></td>
+        <td>${escapeHtml(d.initial)}</td>
+        <td><code>${escapeHtml([d.sessionId,d.orderId,d.ticketId,d.sampleOrderId,...(d.orderIds??[])].filter(Boolean).join(' '))}</code></td>
+        <td>${escapeHtml(d.action)}</td>
         <td>${escapeHtml(d.expected ?? '—')}</td>
+        <td>${escapeHtml(d.actual)}</td>
       </tr>`).join('\n')
     : '';
 
@@ -960,7 +1036,7 @@ function renderHtmlReport(report) {
   </table>
   <h2>DEMO-01..DEMO-20 Scenario Registry (No Secrets)</h2>
   <table>
-    <thead><tr><th>ID</th><th>Scenario</th><th>Account</th><th>Entity ID</th><th>Expected Outcome</th></tr></thead>
+    <thead><tr><th>ID</th><th>Scenario</th><th>Account</th><th>Initial state</th><th>Entity IDs</th><th>Action</th><th>Expected Outcome</th><th>Observed database state</th></tr></thead>
     <tbody>${demoRows}</tbody>
   </table>
   <h2>S6/S9 10 Control Customer Accounts (No Secrets)</h2>

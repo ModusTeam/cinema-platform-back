@@ -5,7 +5,8 @@ public record PointsExpiringPayload(
     int Points,
     DateTime ExpiresAt,
     Guid? NotificationId = null,
-    string? Window = null
+    string? Window = null,
+    string? ExpirySourceKey = null
 );
 
 public record PointsExpiringMessage(

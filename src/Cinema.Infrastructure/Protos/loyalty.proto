@@ -173,6 +173,9 @@ message GetFullProfileResponse {
   string gold_upgrade_order_id = 12;
   repeated string previous_month_pending_gold_order_ids = 13;
   int32 expiring_points = 14;
+  string birthday_gift_status = 15;
+  int32 birthday_remaining = 16;
+  string expiry_source_key = 17;
 }
 
 message GetTransactionsRequest {

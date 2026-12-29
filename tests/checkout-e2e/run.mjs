@@ -38,7 +38,7 @@ function capture(command, args) {
   return result.stdout.trim();
 }
 function run(command, args, childEnv = env) {
-  const result = spawnSync(command, args, { env: childEnv, stdio: 'inherit', cwd: args.includes('prisma') ? env.LOYALTY_REPO : undefined });
+  const result = spawnSync(command, args, { env: childEnv, stdio: 'inherit', cwd: args.includes('prisma') || args.includes('--runTestsByPath') ? env.LOYALTY_REPO : undefined });
   if (result.error) throw result.error;
   if (result.status !== 0)
     throw new Error(`${command} exited ${result.status}`);
@@ -74,6 +74,11 @@ try {
   const config = JSON.parse(
     capture('docker', [...compose, 'config', '--format', 'json']),
   );
+  const smtp = config.services['monolith-api'].environment;
+  const sink = config.services.mailpit;
+  if (smtp.SmtpSettings__Host !== 'mailpit' || String(smtp.SmtpSettings__Port) !== '1025' ||
+      sink.command || sink.entrypoint || Object.keys(sink.environment ?? {}).length)
+    throw new Error('S14 requires local Mailpit without forwarding');
   for (const [name, service] of Object.entries(config.services)) {
     if (service.profiles?.includes('manual-seed')) continue;
     if (service.volumes?.length)
@@ -97,6 +102,7 @@ try {
     'cinema-rabbitmq',
     'loyalty-db',
     'loyalty-redis',
+    'mailpit',
   ]);
   run('docker', [...compose, 'run', '--rm', '--no-deps', 'monolith-migrate']);
   const databaseUrl = `postgresql://postgres:postgres@${endpoint('loyalty-db', 5432)}/cinema_loyalty_db`;
@@ -104,6 +110,7 @@ try {
     ...env,
     DATABASE_URL: databaseUrl,
     E2E_LOYALTY_DATABASE_URL: databaseUrl,
+    E2E_MAILPIT_URL: `http://${endpoint('mailpit', 8025)}`,
     E2E_MONOLITH_DATABASE_URL: `postgresql://postgres:postgres_password@${endpoint('cinema-db', 5432)}/cinema_local_db`,
     E2E_MONOLITH_REDIS_PORT: endpoint('cinema-redis', 6379).split(':')[1],
     E2E_RABBIT_URL: `amqp://guest:guest@${endpoint('cinema-rabbitmq', 5672)}`,
@@ -127,6 +134,9 @@ try {
     '--runTestsByPath', resolve(loyaltyRepo, 'test/e2e/checkout.transport-spec.ts'),
     '--runInBand', '--json',
     `--outputFile=${resolve('.tools/e2e/transports-results.json')}`], testEnv);
+  // S14 restarts the applications in source-accounting mode with new loopback ports.
+  testEnv.E2E_MONOLITH_URL = `http://${endpoint('monolith-api', 8080)}`;
+  testEnv.E2E_LOYALTY_URL = `http://${endpoint('loyalty-service', 3000)}`;
   run('node', [resolve('tests/checkout-e2e/seat-availability.mjs')], testEnv);
   if (customerFactsRequested)
     run('node', [resolve('tests/checkout-e2e/customer-facts-probe.mjs')], testEnv);

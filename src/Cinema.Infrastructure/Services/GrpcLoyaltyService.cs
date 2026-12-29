@@ -81,7 +81,10 @@ public class GrpcLoyaltyService(
                 : response.GoldUpgradeStatusReason,
             string.IsNullOrWhiteSpace(response.GoldUpgradeOrderId) ? null : response.GoldUpgradeOrderId,
             response.PreviousMonthPendingGoldOrderIds.ToList(),
-            response.ExpiringPoints);
+            response.ExpiringPoints,
+            string.IsNullOrEmpty(response.BirthdayGiftStatus) ? "unknown" : response.BirthdayGiftStatus,
+            response.BirthdayRemaining,
+            response.ExpirySourceKey);
     }
 
 

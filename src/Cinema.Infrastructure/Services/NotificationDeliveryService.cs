@@ -178,6 +178,11 @@ public sealed class NotificationDeliveryService(
 
         // D7 relevance check: verify current available balance before sending reminder.
         var profile = await loyaltyService.GetUserLoyaltyProfileAsync(delivery.UserId, ct);
+        if (!string.IsNullOrEmpty(payload.ExpirySourceKey) && payload.ExpirySourceKey != profile.ExpirySourceKey)
+        {
+            delivery.MarkSkippedStale(leaseToken, ownerVersion, "Expiring points source group changed.", UtcNow());
+            return await SaveOwnedAsync(delivery, ct);
+        }
         int currentPoints = profile.ExpiringPoints > 0
             ? Math.Min(profile.Balance, profile.ExpiringPoints)
             : profile.Balance;

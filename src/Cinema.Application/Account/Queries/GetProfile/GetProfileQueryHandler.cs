@@ -119,7 +119,18 @@ public class GetProfileQueryHandler(
             goldReason,
             previous,
             TimeZoneInfo.ConvertTime(next, TimeZoneInfo.FindSystemTimeZoneById("Europe/Kyiv")),
-            description
+            description,
+            loyaltyProfile.BirthdayGiftStatus,
+            loyaltyProfile.BirthdayRemaining,
+            loyaltyProfile.BirthdayGiftStatus switch
+            {
+                "available" => "Бали ×2 у межах бюджету. Подарунок 25 балів за грошову оплату від 150 грн.",
+                "reserved" => "Подарунок зарезервовано до завершення обробки замовлення.",
+                "issued" when loyaltyProfile.BirthdayRemaining == 0 => "Подарунок 25 балів отримано. Бюджет 100/100 використано.",
+                "issued" => $"Подарунок 25 балів отримано. Залишок бюджету {loyaltyProfile.BirthdayRemaining}/100.",
+                "missing_date" => "Вкажіть дату народження щонайменше за 30 календарних днів до дня народження.",
+                _ => null
+            }
         ));
     }
 }

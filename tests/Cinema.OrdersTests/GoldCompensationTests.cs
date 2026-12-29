@@ -61,7 +61,8 @@ public class GoldCompensationTests
             GoldUpgradeAvailable: false,
             GoldUpgradeStatusReason: "reserved",
             GoldUpgradeOrderId: activeGoldOrder.Id.Value.ToString(),
-            PreviousMonthPendingGoldOrderIds: [oldMonthOrderId, settled.Id.Value.ToString()]));
+            PreviousMonthPendingGoldOrderIds: [oldMonthOrderId, settled.Id.Value.ToString()],
+            BirthdayGiftStatus: "issued", BirthdayRemaining: 88));
 
         var store = Substitute.For<IUserStore<User>>();
         var userManager = Substitute.For<UserManager<User>>(store, null!, null!, null!, null!, null!, null!, null!, null!);
@@ -73,6 +74,8 @@ public class GoldCompensationTests
         var profile = await handler.Handle(new GetProfileQuery(), ct);
 
         profile.IsSuccess.Should().BeTrue();
+        profile.Value.LoyaltyBirthdayGiftStatus.Should().Be("issued");
+        profile.Value.LoyaltyBirthdayRemaining.Should().Be(88);
         profile.Value.LoyaltyGoldNextMonthStartsAt!.Value.Offset.Should().Be(TimeSpan.FromHours(3));
         profile.Value.LoyaltyGoldNextMonthStartsAt.Value.Hour.Should().Be(3);
         profile.Value.LoyaltyGoldUpgradeAvailable.Should().BeFalse();

@@ -138,7 +138,8 @@ public class ExpiryNotificationTests
     [InlineData(0)]
     [InlineData(300)]
     [InlineData(260)]
-    public async Task ExpiryDelivery_Skips_Zero_Or_Extended_Balance(int balance)
+    [InlineData(200, true)]
+    public async Task ExpiryDelivery_Skips_Zero_Extended_Or_Replaced_Sources(int balance, bool replaced = false)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var context = CreateContext();
@@ -151,12 +152,13 @@ public class ExpiryNotificationTests
         var loyalty = Substitute.For<ILoyaltyService>();
         loyalty.GetUserLoyaltyAsync(userId, Arg.Any<CancellationToken>()).Returns((balance, "BRONZE"));
         loyalty.GetUserLoyaltyProfileAsync(userId, Arg.Any<CancellationToken>())
-            .Returns(new LoyaltyProfileDto(balance, 300, 300, 0, "BRONZE", null, "2027-12-20T10:00:00Z", false, false));
+            .Returns(new LoyaltyProfileDto(balance, 300, 300, 0, "BRONZE", null, replaced ? "2026-12-20T10:00:00Z" : "2027-12-20T10:00:00Z",
+                false, false, ExpiringPoints: 200, ExpirySourceKey: "new"));
 
         var service = new NotificationDeliveryService(
             context, emailSender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);
 
-        var payload = new PointsExpiringPayload(userId, 200, new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc), Guid.NewGuid(), "30d");
+        var payload = new PointsExpiringPayload(userId, 200, new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc), Guid.NewGuid(), "30d", replaced ? "old" : null);
         await service.EnqueueAsync(payload.NotificationId!.Value, "email", "loyalty.points_expiring", userId, JsonSerializer.Serialize(payload), ct);
 
         await service.ProcessDueDeliveriesAsync(ct);

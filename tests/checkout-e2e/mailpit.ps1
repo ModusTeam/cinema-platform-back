@@ -21,7 +21,9 @@ try {
     }
     if ($EvidenceOut) {
         $mail = Get-Content -LiteralPath $TransportEvidence -Raw | ConvertFrom-Json -AsHashtable
-        $mail.stale = @{ balance = 260; skipped = 1; letters = $inbox.total }
+        if ($null -eq $mail.stale -or $mail.stale.balance -ne 260 -or $mail.stale.skipped -ne 1 -or $mail.stale.letters -ne 0) {
+            throw 'Expected a real debit and stale skip in the transport evidence.'
+        }
         @{ mailpit = $mail } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $EvidenceOut
     }
     Write-Output 'Mailpit verified one local message, 40 points, stale delivery skipped.'

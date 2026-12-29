@@ -95,7 +95,10 @@ public record LoyaltyProfileDto(
     string GoldUpgradeStatusReason = "not_eligible",
     string? GoldUpgradeOrderId = null,
     IReadOnlyCollection<string>? PreviousMonthPendingGoldOrderIds = null,
-    int ExpiringPoints = 0);
+    int ExpiringPoints = 0,
+    string BirthdayGiftStatus = "unknown",
+    int BirthdayRemaining = 0,
+    string? ExpirySourceKey = null);
 
 public record LoyaltyTransactionHistoryDto(
     IReadOnlyCollection<LoyaltyTransactionDto> Transactions,
