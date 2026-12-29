@@ -186,6 +186,8 @@ message LoyaltyTransactionMessage {
   string order_id = 5;
   string description = 6;
   string created_at = 7;
+  string expires_at = 8;
+  string category = 9;
 }
 
 message GetTransactionsResponse {

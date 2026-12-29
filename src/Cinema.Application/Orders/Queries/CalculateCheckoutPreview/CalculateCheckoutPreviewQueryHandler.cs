@@ -468,7 +468,7 @@ public class CalculateCheckoutPreviewQueryHandler(
 
             if (requestedPoints.HasValue)
             {
-                var minPoints = _policy.MinimumLoyaltyPointsToRedeem;
+                var minPoints = _policy.EffectiveMinimumLoyaltyPoints;
                 if (requestedPoints.Value < minPoints || requestedPoints.Value > maxPoints)
                 {
                     var reason = $"Selected points ({requestedPoints.Value}) must be between {minPoints} and {maxPoints}.";

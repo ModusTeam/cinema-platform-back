@@ -106,6 +106,14 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
 
     private readonly string _statePath;
     private MockState? _seedBatch;
+    private DateTime? _seedOperationUtc;
+
+    public void SetSeedOperationTime(DateTime utc)
+    {
+        if (_seedBatch == null || utc.Kind != DateTimeKind.Utc)
+            throw new InvalidOperationException("A UTC timestamp and active demo batch are required.");
+        _seedOperationUtc = utc;
+    }
 
     // The single-writer demo importer publishes one complete snapshot instead of
     // reserializing the entire file after each simulated operation.
@@ -120,6 +128,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
     {
         MockState batch = _seedBatch ?? throw new InvalidOperationException("No seed batch is active.");
         _seedBatch = null;
+        _seedOperationUtc = null;
         SaveStateUnsafe(batch);
     }
     private readonly string _webhookSecret;
@@ -390,7 +399,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
             }
 
             var providerId = _seedBatch is null ? $"mpay_{Guid.NewGuid():N}"[..21] : $"mpay_{request.AttemptId:N}";
-            var now = DateTime.UtcNow;
+            var now = _seedOperationUtc ?? DateTime.UtcNow;
             var status = behavior switch
             {
                 MockPaymentBehavior.Decline or MockPaymentBehavior.TimeoutAfterDecline => PaymentProviderStatus.Declined,
@@ -605,7 +614,7 @@ public sealed class MockPaymentProvider : IPaymentProviderAdapter, IRefundProvid
                 Behavior = behavior,
                 ErrorCode = status == PaymentProviderStatus.Declined ? "refund_declined" : null,
                 ErrorMessage = status == PaymentProviderStatus.Declined ? "Refund declined by mock provider." : null,
-                OccurredAtUtc = DateTime.UtcNow
+                OccurredAtUtc = _seedOperationUtc ?? DateTime.UtcNow
             };
 
             state.Refunds[request.RefundIdempotencyKey] = record;

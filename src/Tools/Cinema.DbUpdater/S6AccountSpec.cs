@@ -18,7 +18,7 @@ internal sealed record S6CustomerSeedSpec(
     string LastName,
     bool IsNamed,
     string TargetTier,
-    int TargetBalance,
+    int? TargetBalance,
     string ScenarioSummary,
     int RegisteredDaysAgo,
     DateOnly? DateOfBirth,
@@ -82,7 +82,7 @@ internal static class S6AccountSpec
             160, // 10: birthday (91-180d, >= 30d eligible!)
             150, // 11: birthday-used (91-180d, >= 30d eligible!)
             400, // 12: expiring (>365d)
-            420, // 13: expired (>365d)
+            850, // 13: expired (>365d)
             110, // 14: debt (91-180d)
             130, // 15: refund (91-180d)
             390, // 16: vip (>365d)
@@ -211,63 +211,30 @@ internal static class S6AccountSpec
             dobSetDaysAgo[i] = i == 27 ? 0 : regAges[i];
         }
 
-        // Exact 20 named accounts from S6 table (sum of target available balances = 4,215!)
-        var namedDefs = new (string Key, string Email, string Tier, int Balance, string Summary, string? GoldState, string? BdayState)[]
+        // Only the ten S6 controls have fixed balances. Other accounts guide scenario selection.
+        var namedDefs = new (string Key, string Email, string Tier, int? Balance, string Summary, string? GoldState, string? BdayState)[]
         {
             ("new", "new@demo.example", "BRONZE", 0, "Без історії", "not_eligible", null),
             ("bronze", "bronze@demo.example", "BRONZE", 75, "Звичайний клієнт", "not_eligible", null),
             ("silver", "silver@demo.example", "SILVER", 250, "Активний клієнт", "not_eligible", null),
             ("gold", "gold@demo.example", "GOLD", 600, "Доступні переваги", "available", null),
             ("gold-used", "gold-used@demo.example", "GOLD", 180, "Місячну квоту використано", "used", null),
-            ("gold-reserved", "gold-reserved@demo.example", "GOLD", 320, "Квоту зарезервовано", "reserved", null),
-            ("gold-pending", "gold-pending@demo.example", "GOLD", 200, "Незавершена оплата (PAY-05)", "payment_pending", null),
-            ("gold-review", "gold-review@demo.example", "GOLD", 150, "Звірка платежу (PAY-09)", "reconciliation_required", null),
-            ("near-silver", "near-silver@demo.example", "BRONZE", 100, "Поблизу SILVER (11 візитів, 2 900 грн)", "not_eligible", null),
-            ("near-gold", "near-gold@demo.example", "SILVER", 350, "Поблизу GOLD (23 візити, 6 500 грн)", "not_eligible", null),
+            ("gold-reserved", "gold-reserved@demo.example", "GOLD", null, "Квоту зарезервовано", "reserved", null),
+            ("gold-pending", "gold-pending@demo.example", "GOLD", null, "Незавершена оплата (PAY-05)", "payment_pending", null),
+            ("gold-review", "gold-review@demo.example", "GOLD", null, "Звірка платежу (PAY-09)", "reconciliation_required", null),
+            ("near-silver", "near-silver@demo.example", "BRONZE", null, "Поблизу SILVER (11 візитів, 2 900 грн)", "not_eligible", null),
+            ("near-gold", "near-gold@demo.example", "SILVER", null, "Поблизу GOLD (23 візити, 6 500 грн)", "not_eligible", null),
             ("birthday", "birthday@demo.example", "SILVER", 120, "День народження (100/100 + подарунок)", "not_eligible", "available"),
-            ("birthday-used", "birthday-used@demo.example", "BRONZE", 65, "Подарунок отримано, залишок 88/100", "not_eligible", "gift_granted"),
+            ("birthday-used", "birthday-used@demo.example", "BRONZE", null, "Подарунок отримано, залишок 88/100", "not_eligible", "gift_granted"),
             ("expiring", "expiring@demo.example", "SILVER", 300, "Наближається прострочення (40/35/50/25/70/80)", "not_eligible", null),
             ("expired", "expired@demo.example", "BRONZE", 0, "Прострочені бали (250/100/150 -> 0)", "not_eligible", null),
             ("debt", "debt@demo.example", "BRONZE", 0, "Бонусний борг 50", "not_eligible", null),
-            ("refund", "refund@demo.example", "SILVER", 175, "Повернення з відновленням джерел", "not_eligible", null),
-            ("vip", "vip@demo.example", "GOLD", 450, "VIP_5 відкрито, квоту GOLD використано", "used", null),
-            ("bulk", "bulk@demo.example", "SILVER", 230, "BULK_3 відкрито", "not_eligible", null),
-            ("booking", "booking@demo.example", "BRONZE", 50, "Активна бронь (DEMO-07)", "not_eligible", null),
+            ("refund", "refund@demo.example", "SILVER", null, "Повернення з відновленням джерел", "not_eligible", null),
+            ("vip", "vip@demo.example", "GOLD", null, "VIP_5 відкрито, квоту GOLD використано", "used", null),
+            ("bulk", "bulk@demo.example", "SILVER", null, "BULK_3 відкрито", "not_eligible", null),
+            ("booking", "booking@demo.example", "BRONZE", null, "Активна бронь (DEMO-07)", "not_eligible", null),
             ("mixed", "mixed@demo.example", "GOLD", 600, "GOLD, бали й гроші (контроль S4)", "available", null)
         };
-
-        // Remaining 80 target tiers to hit exact S6 65 BRONZE / 25 SILVER / 10 GOLD:
-        // Named counts: BRONZE=7 (new, bronze, near-silver, birthday-used, expired, debt, booking),
-        //               SILVER=6 (silver, near-gold, birthday, expiring, refund, bulk),
-        //               GOLD=7   (gold, gold-used, gold-reserved, gold-pending, gold-review, vip, mixed).
-        // Remaining 80 MUST have: GOLD=3 (indices 22, 23, 24 = GOLD-08/09/10; wait: index 25 is bday-gold-reserved -> let's make 22, 23, 25 GOLD and 24 GOLD? Wait: 7 + 3 = 10 GOLD!
-        // Let's map S11's 3 extra GOLD profiles cleanly:
-        // - index 22 = GOLD-08 (available, also serves S13 today GOLD reserved? Wait: S11 says 4 available, 3 used, 1 reserved, 1 pending, 1 review = 10 GOLD!
-        //   Named GOLD states: available=2 (gold, mixed), used=2 (gold-used, vip), reserved=1 (gold-reserved), pending=1 (gold-pending), review=1 (gold-review).
-        //   So the 3 extra GOLD profiles MUST be: 2 available (GOLD-08, GOLD-09) + 1 used (GOLD-10)!
-        //   And S13 today #3 ("додатковий GOLD з резервом подарунка і бюджету") uses GOLD-08 (index 22, GOLD available!) so total GOLD stays EXACTLY 10 and GOLD states stay EXACTLY 4/3/1/1/1!
-        //   Let's double check S13 #11: "Для додаткового GOLD зарезервувати подарунок і відповідну частину бюджету за чинною спробою S8. Зберегти розподіл квот S11." YES!! Brilliant!!
-        // Remaining 80 tiers: GOLD = 3 (indices 22, 23, 24), SILVER = 19 (indices 21, 27, 30..46), BRONZE = 58 (all others)!
-        // Check: 7+58 = 65 BRONZE, 6+19 = 25 SILVER, 7+3 = 10 GOLD -> Total = 100!
-
-        // Exact S9 balance distribution for the remaining 80:
-        // 0: 12, 1-24: 15, 25-99: 27, 100-249: 13, 250-499: 7, 500-999: 4, 1000+: 2 (Total = 80!)
-        // Must include all 12 boundary balances: 0, 1, 24, 25, 26, 49, 50, 74, 75, 100, 500, 1000!
-        var remBalances = new List<int>(80);
-        // 12 zeros
-        for (int i = 0; i < 12; i++) remBalances.Add(0);
-        // 15 in 1..24 (includes 1 and 24)
-        remBalances.AddRange([1, 24, 2, 5, 8, 10, 12, 14, 15, 17, 18, 20, 21, 22, 23]);
-        // 27 in 25..99 (includes 25, 26, 49, 50, 74, 75)
-        remBalances.AddRange([25, 26, 49, 50, 74, 75, 28, 30, 32, 35, 38, 40, 42, 45, 52, 55, 58, 60, 63, 66, 70, 78, 80, 84, 88, 92, 96]);
-        // 13 in 100..249 (includes 100)
-        remBalances.AddRange([100, 110, 120, 130, 140, 150, 160, 170, 185, 195, 210, 225, 240]);
-        // 7 in 250..499
-        remBalances.AddRange([260, 285, 310, 340, 380, 420, 460]);
-        // 4 in 500..999 (includes 500)
-        remBalances.AddRange([500, 580, 690, 820]);
-        // 2 in 1000+ (includes 1000)
-        remBalances.AddRange([1000, 1150]);
 
         var result = new List<S6CustomerSeedSpec>(100);
         for (int i = 0; i < 20; i++)
@@ -280,25 +247,7 @@ internal static class S6AccountSpec
                 regAges[i], dobs[i], dobSetDaysAgo[i], n.GoldState, n.BdayState));
         }
 
-        // Assign higher balances to GOLD/SILVER extra accounts cleanly while preserving exact multiset of 80 balances!
-        // Put 1000, 1150, 820 on the 3 extra GOLD accounts (22, 23, 24), etc.
-        var orderedRemBalances = new int[80];
-        var pool = new List<int>(remBalances);
-        int Take(int val) { pool.Remove(val); return val; }
-
-        orderedRemBalances[0] = Take(150);   // idx 20: spending-silver (BRONZE)
-        orderedRemBalances[1] = Take(340);   // idx 21: spending-gold (SILVER)
-        orderedRemBalances[2] = Take(1000);  // idx 22: GOLD-08 (GOLD available + today birthday reserved!)
-        orderedRemBalances[3] = Take(1150);  // idx 23: GOLD-09 (GOLD available, restored quota)
-        orderedRemBalances[4] = Take(820);   // idx 24: GOLD-10 (GOLD used on Premium)
-        orderedRemBalances[5] = Take(100);   // idx 25: regular
-        orderedRemBalances[6] = Take(25);    // idx 26: bday-young-acct (BRONZE, <30d)
-        orderedRemBalances[7] = Take(185);   // idx 27: bday-late-dob (SILVER, DOB set today)
-        orderedRemBalances[8] = Take(0);     // idx 28: bday-no-prev (BRONZE, no prior purchase)
-        orderedRemBalances[9] = Take(260);   // idx 29: feb29 (SILVER)
-        for (int j = 10; j < 80; j++)
-            orderedRemBalances[j] = pool[j - 10];
-
+        // These groups guide S7 buyer selection. Actual tiers are derived in Loyalty.
         var extraSilverIndices = new HashSet<int> { 21, 27, 29 };
         for (int idx = 30; extraSilverIndices.Count < 19; idx++)
             extraSilverIndices.Add(idx);
@@ -354,7 +303,7 @@ internal static class S6AccountSpec
             result.Add(new S6CustomerSeedSpec(
                 i, key, email,
                 FirstNames[i % FirstNames.Length], LastNames[(i + 7) % LastNames.Length],
-                false, tier, orderedRemBalances[i - 20], summary,
+                false, tier, null, summary,
                 regAges[i], dobs[i], dobSetDaysAgo[i], goldState, bdayState));
         }
 

@@ -110,7 +110,9 @@ public class GrpcLoyaltyService(
                 t.BalanceAfter,
                 string.IsNullOrWhiteSpace(t.OrderId) ? null : t.OrderId,
                 t.Description,
-                t.CreatedAt))
+                t.CreatedAt,
+                string.IsNullOrWhiteSpace(t.ExpiresAt) ? null : t.ExpiresAt,
+                string.IsNullOrWhiteSpace(t.Category) ? t.Type : t.Category))
             .ToList();
 
         return new LoyaltyTransactionHistoryDto(transactions, response.TotalCount);

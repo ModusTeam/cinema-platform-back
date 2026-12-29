@@ -107,4 +107,5 @@ public record LoyaltyTransactionDto(
     int BalanceAfter,
     string? OrderId,
     string Description,
-    string CreatedAt);
+    string CreatedAt,
+    string? ExpiresAt = null, string? Category = null);

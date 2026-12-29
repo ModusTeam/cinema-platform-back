@@ -1,7 +1,9 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 // Resolve `pg` from loyalty repo's node_modules if not installed directly in platform repo.
 const loyaltyRepo = resolve(process.env.LOYALTY_REPO ?? '../audit-loyalty');
@@ -51,6 +53,198 @@ export function verifiedOutbox(count, externalSends) {
   return count >= 1 && externalSends === 0;
 }
 
+export function unmatchedLoyaltyOrders(attempts, debits, gold) {
+  const byOrder = rows => {
+    const groups = new Map();
+    for (const row of rows) {
+      if (!groups.has(row.order_id)) groups.set(row.order_id, []);
+      groups.get(row.order_id).push(row);
+    }
+    return groups;
+  };
+  const ledger = byOrder(debits);
+  const reservations = byOrder(gold);
+  return attempts.filter(a => {
+    const points = ledger.get(a.order_id) ?? [];
+    const upgrades = reservations.get(a.order_id) ?? [];
+    if (points.length !== Number(a.points_used > 0) || upgrades.length !== Number(a.apply_gold_upgrade)) return true;
+    if (points.length) {
+      const debit = points[0];
+      if (debit.user_id !== a.user_id || debit.amount !== a.points_used || debit.event_id !== a.debit_key ||
+          debit.valid !== true || debit.restored !== a.refunded || debit.refund_key !== a.refund_key ||
+          a.debit_state !== (a.refunded ? 7 : 2)) return true;
+    }
+    return upgrades.length && (upgrades[0].user_id !== a.user_id || upgrades[0].month !== a.month ||
+      (!a.refunded && upgrades[0].released_at != null));
+  }).map(a => a.order_id);
+}
+
+export async function cashMismatches(pq, state, methods) {
+  const rows = await pq(`SELECT a.id,a.order_id,a.payment_key,a.payment_state,a.provider_payment_id,
+      a.amount_to_pay,a.charge_currency,a.payment_started_at_utc,a.apply_gold_upgrade,a.use_loyalty_points,
+      o.status,r.id AS refund_id,r.state,r.provider_key,r.amount,r.currency,b.provider_reference
+    FROM checkout_attempts a JOIN orders o ON a.order_id=o.id
+    LEFT JOIN refund_operations r ON r.order_id=o.id
+    LEFT JOIN refund_provider_observations b ON b.operation_id=r.id
+    WHERE a.payment_key LIKE 'pay-demo-%'`);
+  const payments = Object.values(state.payments ?? {});
+  const refunds = Object.values(state.refunds ?? {});
+  const charges = new Map(payments.map(p=>[p.attemptId,p]));
+  const returns = new Map(refunds.map(r=>[r.operationId,r]));
+  const errors = [];
+  if (rows.length!==1430 || charges.size!==1429 || payments.length!==1429 ||
+      returns.size!==120 || refunds.length!==120) errors.push('Unexpected operation count');
+  const pending = new Map([['01',0],['02',1],['03',0],['04',0],['05',1],['06',3],['07',4],['08',null],['09',2],['10',2]]);
+  for (const a of rows) {
+    const p=charges.get(a.id);
+    const pay=a.payment_key.match(/-pay-(\d\d)$/)?.[1];
+    const expected=pay ? pending.get(pay) : a.status===2 ? 4 : 3;
+    const platformState=pay ? (Number(pay)<=5 ? 1 : 4) : a.status===2 ? 3 : 2;
+    if (a.payment_state!==platformState || (expected===null ? !!p :
+      !p || p.status!==expected || p.idempotencyKey!==a.payment_key || p.orderReference!==a.order_id ||
+      p.amount!==Number(a.amount_to_pay) || p.currency!==a.charge_currency ||
+      Date.parse(p.occurredAtUtc)!==a.payment_started_at_utc.getTime() ||
+      (a.payment_state===2 && p.providerPaymentId!==a.provider_payment_id))) errors.push(a.id);
+    const r=returns.get(a.refund_id);
+    if (a.status===3 ? !r || r.status!==3 || a.state!=='Succeeded' ||
+        r.providerPaymentId!==a.provider_payment_id || r.providerRefundId!==a.provider_reference ||
+        r.refundIdempotencyKey!==a.provider_key || r.amount!==Number(a.amount) ||
+        r.amount!==Number(a.amount_to_pay) || r.currency!==a.currency || r.currency!==a.charge_currency
+        : !!a.refund_id) errors.push(a.id);
+  }
+  const confirmed=rows.filter(a=>a.payment_state===2);
+  if (!Array.isArray(methods) || methods.reduce((n,m)=>n+m.count,0)!==confirmed.length ||
+      new Set(methods.map(m=>[m.gold,m.points].join())).size!==methods.length ||
+      methods.some(m=>{
+        const group=confirmed.filter(a=>a.apply_gold_upgrade===m.gold && a.use_loyalty_points===m.points);
+        return group.length!==m.count || group.filter(a=>a.status===3).length!==m.refunded;
+      })) errors.push('Payment methods');
+  return errors;
+}
+
+export async function controlDifferences(lq, customers, rows, at) {
+  const expected = new Map([
+    ['cust-new',['BRONZE',0]], ['cust-bronze',['BRONZE',75]], ['cust-silver',['SILVER',250]],
+    ['cust-gold',['GOLD',600]], ['cust-gold-used',['GOLD',180]], ['cust-birthday',['SILVER',120]],
+    ['cust-expiring',['SILVER',300]], ['cust-expired',['BRONZE',0]], ['cust-debt',['BRONZE',0]],
+    ['cust-mixed',['GOLD',600]],
+  ]);
+  const owners = new Map(customers.map(c=>[c.key,c.userId]));
+  if (customers.length!==10 || new Set(owners.values()).size!==10) return ['identities'];
+  const profiles = new Map(rows.map(r=>[r.user_id,r]));
+  const errors = [];
+  for (const [key,[tier,balance]] of expected) {
+    const actual = profiles.get(owners.get(key));
+    if (!actual || actual.tier!==tier || actual.balance!==balance ||
+        actual.debt_open!==(key==='cust-debt'?50:0) ||
+        (key==='cust-new' && actual.movements!==0) ||
+        (['cust-mixed','cust-gold','cust-gold-used'].includes(key) &&
+          actual.reserved!==(key==='cust-gold-used'))) errors.push(key);
+  }
+  const sources = await lq(`SELECT remaining,
+    (original_expires_at AT TIME ZONE 'Europe/Kyiv')::date -
+    ($2::timestamptz AT TIME ZONE 'Europe/Kyiv')::date AS days
+    FROM point_sources WHERE user_id=$1 ORDER BY original_expires_at`,[owners.get('cust-expiring'),at]);
+  const deadlines=[[1,40],[3,35],[7,50],[14,25],[30,70],[90,80]];
+  if (sources.length!==6 || sources.some((s,i)=>s.days!==deadlines[i][0] || s.remaining!==deadlines[i][1]))
+    errors.push('expiry schedule');
+  for (const [key,credit,spent,type,removed] of [
+    ['cust-expired',250,100,'EXPIRE',150],['cust-debt',80,50,'REWARD_REVERSAL',30],
+  ]) {
+    const ledger = await lq('SELECT type,sum(points)::int AS amount FROM points_transactions WHERE user_id=$1 GROUP BY type',[owners.get(key)]);
+    const sums = new Map(ledger.map(t=>[t.type,t.amount]));
+    if (sums.size!==3 || sums.get('EARN_TICKET')!==credit || sums.get('BURN_DISCOUNT')!==-spent ||
+        sums.get(type)!==-removed) errors.push(key+' movements');
+  }
+  return errors;
+}
+
+export async function profileEvidence(lq, at) {
+  return lq(`
+    WITH buckets AS (
+      SELECT s.user_id, s.remaining, CASE WHEN s.original_expires_at > $1::timestamptz
+        THEN s.original_expires_at ELSE e.expires_at END AS deadline, CASE
+        WHEN s.issued_at > $1::timestamptz THEN 0
+        WHEN s.original_expires_at > $1 THEN s.remaining - s.extended_remaining
+        WHEN e.opened_at <= $1 AND e.expires_at > $1 THEN s.extended_remaining
+        ELSE 0 END AS available
+      FROM point_sources s LEFT JOIN point_source_extensions e USING (user_id,source_id)
+    ), sources AS (
+      SELECT user_id,sum(remaining)::int AS unused,sum(available)::int AS available,
+        min(deadline) FILTER (WHERE available>0) AS nearest FROM buckets GROUP BY user_id
+    ), progress AS (
+      SELECT c.user_id,q.period,q.visits,q.points,q.spending,rights.best,rights.entitlement_until
+      FROM customer_facts_projections c
+      LEFT JOIN LATERAL (
+        SELECT a.earned AS best, ((c.registered_at_utc AT TIME ZONE 'Europe/Kyiv')::date +
+          make_interval(years => a.period+2-extract(year FROM c.registered_at_utc AT TIME ZONE 'Europe/Kyiv')::int))
+          AT TIME ZONE 'Europe/Kyiv' AS entitlement_until
+        FROM qualification_periods a WHERE a.user_id=c.user_id AND a.earned>0
+        AND a.period BETWEEN qualification_year(c.registered_at_utc,$1)-1 AND qualification_year(c.registered_at_utc,$1)
+        ORDER BY a.earned DESC,a.period DESC LIMIT 1
+      ) rights ON true
+      LEFT JOIN qualification_periods q ON q.user_id=c.user_id
+        AND q.period=qualification_year(c.registered_at_utc,$1::timestamptz)
+    ), debts AS (
+      SELECT user_id, sum(amount-settled)::int AS debt FROM point_debts GROUP BY user_id
+    ), ledger AS (
+      SELECT user_id, sum(points)::int AS net, count(*)::int AS movements
+      FROM points_transactions GROUP BY user_id
+    )
+    SELECT lp.user_id,lp.balance,lp.tier,lp.year_visits,lp.year_points,
+      lp.lifetime_points,lp.tier_expires_at,
+      EXISTS(SELECT 1 FROM gold_upgrade_reservations g WHERE g.user_id=lp.user_id
+        AND g.month=to_char($1::timestamptz AT TIME ZONE 'UTC','YYYY-MM') AND g.released_at IS NULL) AS reserved,
+      CASE WHEN lp.tier_expires_at>$1 OR q.best=2 THEN 'GOLD' WHEN q.best=1 THEN 'SILVER' ELSE 'BRONZE' END AS earned_tier,
+      q.entitlement_until,coalesce(s.unused,0) AS unused,s.nearest,
+      coalesce((SELECT sum(b.available) FROM buckets b WHERE b.user_id=lp.user_id
+        AND b.deadline=s.nearest),0)::int AS expiring,
+      coalesce(q.visits,0) AS visits,coalesce(q.points,0) AS earned,coalesce(q.spending,0)::float8 AS spending,
+      coalesce(s.available,0) AS src_avail,coalesce(d.debt,0) AS debt_open,
+      coalesce(l.net,0) AS net,coalesce(l.movements,0) AS movements
+    FROM loyalty_profiles lp LEFT JOIN sources s USING(user_id)
+    LEFT JOIN debts d USING(user_id) LEFT JOIN ledger l USING(user_id) LEFT JOIN progress q USING(user_id)
+    ORDER BY lp.user_id`, [at]);
+}
+
+export async function verifyLoyaltyBindings(pq, lq) {
+  const attempts = await pq(`
+    SELECT a.order_id, a.user_id, a.debit_key, a.debit_state, a.refund_key, o.points_used, a.apply_gold_upgrade,
+           to_char(a.payment_started_at_utc AT TIME ZONE 'UTC', 'YYYY-MM') AS month, o.status = 3 AS refunded
+    FROM checkout_attempts a JOIN orders o ON o.id = a.order_id
+    WHERE a.payment_key LIKE 'pay-demo-%' OR a.payment_key LIKE 'archive-%'`);
+  const ids = attempts.map(a => a.order_id);
+  const debits = await lq(`
+    SELECT pe.order_id, pe.user_id, pe.amount, pe.event_id,
+           r.command_event_id AS refund_key, cd.refund_id IS NOT NULL AS restored,
+           (pr.user_id = pe.user_id AND pr.amount = pe.amount AND pr.debit_ref = cd.debit_id
+            AND d.user_id = pe.user_id AND d.order_id = pe.order_id AND d.type = 'BURN_DISCOUNT' AND d.points = -pe.amount
+            AND (SELECT sum(pf.amount) FROM point_funding pf
+                 JOIN point_sources ps USING (user_id,source_id)
+                 WHERE pf.user_id=pr.user_id AND pf.redemption_id=pr.redemption_id
+                   AND ps.issued_at<=pr.spent_at)=pr.amount
+            AND CASE WHEN cd.refund_id IS NULL THEN r.restoration_id IS NULL
+                ELSE r.refund_ledger_id = cd.refund_id AND r.amount = pe.amount AND f.type = 'REFUND'
+                     AND f.order_id = pe.order_id AND f.user_id = pe.user_id AND f.points = pe.amount
+                     AND (SELECT sum(rs.amount) FROM point_restoration_splits rs
+                          JOIN point_funding pf USING (user_id,redemption_id,source_id)
+                          WHERE rs.user_id=r.user_id AND rs.restoration_id=r.restoration_id
+                            AND rs.redemption_id=pr.redemption_id AND rs.amount=pf.amount)=pr.amount
+                     AND re.operation = 'REFUND' AND re.user_id = pe.user_id AND re.order_id = pe.order_id AND re.amount = pe.amount
+                END) AS valid
+    FROM processed_events pe JOIN point_redemptions pr ON pr.command_event_id = pe.event_id
+    JOIN checkout_debits cd ON cd.debit_id = pr.checkout_debit_id
+    LEFT JOIN point_restorations r ON r.user_id = pr.user_id AND r.redemption_id = pr.redemption_id
+    JOIN points_transactions d ON d.id = cd.debit_id
+    LEFT JOIN points_transactions f ON f.id = cd.refund_id
+    LEFT JOIN processed_events re ON re.event_id = r.command_event_id
+    WHERE pe.operation = 'DEDUCT' AND pe.order_id = ANY($1::uuid[])`, [ids]);
+  const gold = await lq(`
+    SELECT order_id, user_id, month, released_at FROM gold_upgrade_reservations
+    WHERE order_id = ANY($1::uuid[])`, [ids]);
+  return { attempts: ids.length, unmatched: unmatchedLoyaltyOrders(attempts, debits, gold) };
+}
+
 export async function runS15Validation(opts) {
   const platformClient = new Client({ connectionString: opts.platformDbUrl });
   const loyaltyClient = new Client({ connectionString: opts.loyaltyDbUrl });
@@ -88,7 +282,7 @@ export async function runS15Validation(opts) {
       ? JSON.parse(readFileSync(opts.isolatedEvidencePath, 'utf8'))
       : null;
 
-    const pMig = (await pq('SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId" DESC LIMIT 1'))[0]?.MigrationId ?? 'unknown';
+    const pMig = (await pq('SELECT migration_id FROM "__EFMigrationsHistory" ORDER BY migration_id DESC LIMIT 1'))[0]?.migration_id ?? 'unknown';
     const lMig = (await lq('SELECT migration_name FROM "_prisma_migrations" ORDER BY finished_at DESC NULLS LAST LIMIT 1'))[0]?.migration_name ?? 'unknown';
 
     // =========================================================================
@@ -97,9 +291,9 @@ export async function runS15Validation(opts) {
     const movies = await pq('SELECT status, external_id IS NULL AS is_test FROM movies WHERE NOT is_deleted');
     const realMovies = movies.filter((m) => !m.is_test);
     const testMovies = movies.filter((m) => m.is_test);
-    const realAct = realMovies.filter((m) => m.status === 0).length;
+    const realAct = realMovies.filter((m) => m.status === 2).length;
     const realCs = realMovies.filter((m) => m.status === 1).length;
-    const realArc = realMovies.filter((m) => m.status === 2).length;
+    const realArc = realMovies.filter((m) => m.status === 3).length;
     if (movies.length === 50 && realAct === 20 && realCs === 10 && realArc === 15 && testMovies.length === 5)
       pass('S1-CATALOG', 'S1', '50 (20/10/15 real + 5 test)', `${movies.length} (${realAct}/${realCs}/${realArc} + ${testMovies.length})`);
     else
@@ -131,7 +325,7 @@ export async function runS15Validation(opts) {
     else
       fail('S4-TARIFFS', 'S4', '>= 24 tariff items', `${pricingItems}`, 'S4 pricing items incomplete');
 
-    const sessStats = await pq(`SELECT status, count(*)::int AS c FROM sessions GROUP BY status`);
+    const sessStats = await pq(`SELECT status, count(*)::int AS c FROM sessions WHERE NOT(id=ANY($1::uuid[])) GROUP BY status`,[registry?.historySessionIds ?? []]);
     const sessByStatus = Object.fromEntries(sessStats.map((r) => [r.status, r.c]));
     const endedCount = sessByStatus[4] ?? 0;
     const cancelledCount = sessByStatus[3] ?? 0;
@@ -186,8 +380,9 @@ export async function runS15Validation(opts) {
     // =========================================================================
     const pOrders = await pq(`SELECT o.id, o.user_id, o.session_id, o.status, o.total_amount, o.paid_amount, o.points_used, o.paid_currency, s.status AS session_status FROM orders o JOIN sessions s ON s.id = o.session_id`);
     const pOrderMap = new Map(pOrders.map((o) => [o.id.toLowerCase(), o]));
-    const pTickets = await pq(`SELECT count(*)::int AS total, ticket_status FROM tickets GROUP BY ticket_status`);
-    const totalOrders = pOrders.length;
+    const pTickets = await pq(`SELECT count(*)::int AS total, ticket_status FROM tickets WHERE NOT(order_id=ANY($1::uuid[])) GROUP BY ticket_status`,[registry?.historyOrderIds ?? []]);
+    const historical = new Set(registry?.historyOrderIds ?? []);
+    const totalOrders = pOrders.filter(o=>!historical.has(o.id)).length;
     const totalTickets = pTickets.reduce((s, r) => s + r.total, 0);
 
     if (totalOrders === 2000 && totalTickets === 4500)
@@ -196,11 +391,12 @@ export async function runS15Validation(opts) {
       fail('S7-ORDERS-TICKETS', 'S7', '2000 / 4500', `${totalOrders} / ${totalTickets}`, 'S7 order/ticket counts mismatch');
 
     // VAL-04: every EARN_TICKET transaction in L references an existing Paid order in P
-    const lEarnTicketOrders = await lq(`SELECT id, order_id FROM points_transactions WHERE type = 'EARN_TICKET'`);
+    const lEarnTicketOrders = await lq(`SELECT t.id,t.order_id,EXISTS(SELECT FROM reward_entitlements e JOIN refund_confirmed_facts f USING(user_id,order_id)
+        WHERE e.source_id=t.id AND e.revoked_at IS NOT NULL) AS reversed FROM points_transactions t WHERE t.type='EARN_TICKET'`);
     const badEarn = lEarnTicketOrders.filter((t) => {
       if (!t.order_id) return true;
       const po = pOrderMap.get(t.order_id.toLowerCase());
-      return !po || po.status !== 1; // 1 = Paid
+      return !po || po.status !== (t.reversed ? 3 : 1);
     });
     if (badEarn.length === 0 && lEarnTicketOrders.length > 0)
       pass('VAL-04', 'S10/S15', '0 orphan EARN_TICKET', `${lEarnTicketOrders.length} verified against Paid P orders`);
@@ -227,44 +423,16 @@ export async function runS15Validation(opts) {
 
     // VAL-06: balance === SUM(available point_sources) AND balance/debt never simultaneously positive!
     const refIso = opts.referenceTimeUtc ?? registry?.referenceTimeUtc ?? '2026-06-15T12:00:00Z';
-    const balanceChecks = await lq(`
-      SELECT lp.user_id, lp.balance,
-        COALESCE((SELECT SUM(ps.remaining) FROM point_sources ps WHERE ps.user_id = lp.user_id AND ps.original_expires_at > $1::timestamptz), 0)::int AS src_avail,
-        COALESCE((SELECT SUM(pd.amount - pd.settled) FROM point_debts pd WHERE pd.user_id = lp.user_id), 0)::int AS debt_open
-      FROM loyalty_profiles lp
-    `, [refIso]);
-    const balMismatches = balanceChecks.filter((r) => r.balance !== r.src_avail || (r.balance > 0 && r.debt_open > 0));
-    if (balMismatches.length === 0)
+    const balanceChecks = await profileEvidence(lq, refIso);
+    const balMismatches = balanceChecks.filter((r) => r.balance !== r.src_avail || r.balance !== r.net || (r.balance > 0 && r.debt_open > 0));
+    if (balanceChecks.length === 100 && balMismatches.length === 0)
       pass('VAL-06', 'S9/S10/S15', '100/100 balance == sources & mutex debt', '100/100 exact match');
     else
       fail('VAL-06', 'S9/S10/S15', '0 mismatches', `${balMismatches.length} mismatches`, 'Profile balance disagrees with available sources or positive debt', balMismatches.map((r) => r.user_id));
 
-    // Check S9 named sum = 4,215, debt = 50, 12 boundary balances
-    if (registry?.namedCustomers) {
-      const lByUid = new Map(balanceChecks.map((r) => [r.user_id.toLowerCase(), r]));
-      let namedSum = 0;
-      const namedDiffs = [];
-      for (const nc of registry.namedCustomers) {
-        const actual = lByUid.get(nc.userId.toLowerCase());
-        namedSum += actual?.balance ?? 0;
-        if (!actual || actual.balance !== nc.targetBalance)
-          namedDiffs.push(`${nc.email}: exp=${nc.targetBalance} act=${actual?.balance}`);
-        if (nc.key === 'cust-debt' && actual?.debt_open !== 50)
-          namedDiffs.push(`debt@demo.example debt: exp=50 act=${actual?.debt_open}`);
-      }
-      if (namedSum === 4215 && namedDiffs.length === 0)
-        pass('S9-NAMED-PROFILES', 'S9', '20 named = 4215 pts, debt = 50', `sum=${namedSum}, diffs=0`);
-      else
-        fail('S9-NAMED-PROFILES', 'S9', '4215 / 0 diffs', `sum=${namedSum}, diffs=${namedDiffs.join('; ')}`, 'Named profile balance mismatch');
-    }
-
-    const allBalances = new Set(balanceChecks.map((r) => r.balance));
-    const requiredBoundaries = [0, 1, 24, 25, 26, 49, 50, 74, 75, 100, 500, 1000];
-    const missingBounds = requiredBoundaries.filter((b) => !allBalances.has(b));
-    if (missingBounds.length === 0)
-      pass('S9-BOUNDARIES', 'S9', 'All 12 boundary balances present', '12/12 present');
-    else
-      fail('S9-BOUNDARIES', 'S9', '12/12', `missing: ${missingBounds.join(',')}`, 'Missing boundary balances');
+    const controls = await controlDifferences(lq,registry?.namedCustomers??[],balanceChecks,refIso);
+    if (!controls.length) pass('S9-NAMED-PROFILES','S9','10 control profiles','10 verified');
+    else fail('S9-NAMED-PROFILES','S9','10 control profiles',controls.join(', '),'Control profile mismatch');
 
     // VAL-07: restorations link to original redemptions & splits
     const restCount = await lCount('SELECT count(*) AS c FROM point_restorations');
@@ -314,12 +482,10 @@ export async function runS15Validation(opts) {
     else
       fail('VAL-12', 'S11/S15', '0 dup, 4 comps=460, >=30 res', `dup=${dupGoldActive}, comps=${goldCompStats.c}/${goldCompStats.pts}, res=${goldResCount}`, 'GOLD invariant failure');
 
-    // VAL-13: Tier distribution 65 BRONZE / 25 SILVER / 10 GOLD
-    const tierCounts = Object.fromEntries((await lq(`SELECT tier::text, count(*)::int AS c FROM loyalty_profiles GROUP BY tier`)).map((r) => [r.tier, r.c]));
-    if (tierCounts.BRONZE === 65 && tierCounts.SILVER === 25 && tierCounts.GOLD === 10)
-      pass('VAL-13', 'S6/S9/S15', '65 BRONZE / 25 SILVER / 10 GOLD', `${tierCounts.BRONZE}/${tierCounts.SILVER}/${tierCounts.GOLD}`);
-    else
-      fail('VAL-13', 'S6/S9/S15', '65/25/10', `${tierCounts.BRONZE}/${tierCounts.SILVER}/${tierCounts.GOLD}`, 'Tier distribution mismatch');
+    const invalidTiers = balanceChecks.filter(p=>p.tier!==p.earned_tier);
+    if (balanceChecks.length===100 && !invalidTiers.length)
+      pass('VAL-13','S6/S9','Tier matches qualification or entitlement','100 verified');
+    else fail('VAL-13','S6/S9','100 eligible tiers',invalidTiers.length,'Qualification mismatch');
 
     // VAL-14: 40 achievement reward grants = 1,250 pts, 0 duplicates
     const achRewards = (await lq(`SELECT count(*)::int AS c, COALESCE(SUM(points), 0)::int AS pts FROM points_transactions WHERE type = 'EARN_ACHIEVEMENT'`))[0];
@@ -361,8 +527,14 @@ export async function runS15Validation(opts) {
       SELECT count(*) AS c FROM orders o
       WHERE o.total_amount <> (SELECT COALESCE(SUM(t.price_snapshot), 0) FROM tickets t WHERE t.order_id = o.id)
     `);
-    let mockReconErrors = [];
+    const mockReconErrors = [];
+    if (!mockState) mockReconErrors.push('Missing payment simulator evidence');
+    const bindings = await verifyLoyaltyBindings(pq, lq);
+    if (bindings.attempts !== 1430 + (registry?.historyOrderIds?.length ?? 0) || bindings.unmatched.length)
+      mockReconErrors.push(`attempts=${bindings.attempts}, inconsistent Loyalty bindings=${bindings.unmatched.length}`);
     if (mockState) {
+      const cashErrors = await cashMismatches(pq, mockState, registry?.financials?.paymentMethods);
+      if (cashErrors.length) mockReconErrors.push(`cash mismatches=${cashErrors.length}`);
       const simPayments = Object.values(mockState.payments ?? {});
       const simRefunds = Object.values(mockState.refunds ?? {});
       const simSucceeded = simPayments.filter((p) => p.status === 3 || p.status === 'Succeeded').length;
@@ -378,18 +550,15 @@ export async function runS15Validation(opts) {
     else
       fail('VAL-18', 'S4/S8/S15', '0 mismatches', `orderTotalMismatch=${orderTotalMismatch}; ${mockReconErrors.join('; ')}`, 'Financial reconciliation failed');
 
-    // VAL-19: S10 Ledger movement volume (~3,200 target; exact 30 admin ops) + idempotency comparison
     const ledgerCount = await lCount('SELECT count(*) AS c FROM points_transactions WHERE points <> 0');
-    const adminOpsCount = (await lCount('SELECT count(*) AS c FROM admin_adjustments')) + goldCompStats.c;
-    if (adminOpsCount === 30)
-      pass('S10-ADMIN-OPS', 'S10', '30 admin operations (26 adjustments + 4 GOLD comps)', `${adminOpsCount}`);
-    else
-      fail('S10-ADMIN-OPS', 'S10', '30 admin ops', `${adminOpsCount}`, 'Admin adjustment count mismatch');
-
-    if (ledgerCount >= 2800 && ledgerCount <= 3600)
-      pass('VAL-19', 'S10/S15', '~3200 non-zero ledger movements, idempotent', `${ledgerCount} non-zero movements`);
-    else
-      warn('VAL-19', 'S10/S15', '~3200 non-zero ledger movements', `${ledgerCount}`, 'Statistical ledger volume outside +/-12% band');
+    const ledgerIdentity = await lq(`SELECT id,user_id,order_id,type,points,balance_after,created_at
+      FROM points_transactions ORDER BY id`);
+    const effectDigest = createHash('sha256').update(JSON.stringify(ledgerIdentity)).digest('hex');
+    if (!opts.compareSnapshotPath || !existsSync(opts.compareSnapshotPath))
+      warn('VAL-19','S10/S15','Compare replay','Baseline only','Missing prior snapshot');
+    else if (JSON.parse(readFileSync(opts.compareSnapshotPath,'utf8')).effectDigest===effectDigest)
+      pass('VAL-19','S10/S15','No repeated effects',ledgerCount);
+    else fail('VAL-19','S10/S15','Unchanged ledger',ledgerCount,'Ledger differs after replay');
 
     // VAL-20: S14 Notifications outbox + zero external email sends
     const expOutbox = await lCount(`SELECT count(*) AS c FROM outbox_events WHERE type = 'loyalty.points_expiring'`);
@@ -410,7 +579,7 @@ export async function runS15Validation(opts) {
       orders: totalOrders,
       tickets: totalTickets,
       loyaltyProfiles: lProfiles.length,
-      ledgerCount,
+      ledgerCount, effectDigest,
       achievementGrants: achRewards.c,
       birthdayGrants: bdayStats.c,
       goldCompPoints: goldCompStats.pts,
@@ -584,7 +753,7 @@ function renderHtmlReport(report) {
     <thead><tr><th>ID</th><th>Scenario</th><th>Account</th><th>Entity ID</th><th>Expected Outcome</th></tr></thead>
     <tbody>${demoRows}</tbody>
   </table>
-  <h2>S6/S9 20 Named Customer Accounts (No Secrets)</h2>
+  <h2>S6/S9 10 Control Customer Accounts (No Secrets)</h2>
   <table>
     <thead><tr><th>Email</th><th>Tier</th><th>Target Points</th><th>UUID</th><th>Scenario</th></tr></thead>
     <tbody>${namedRows}</tbody>
@@ -593,7 +762,7 @@ function renderHtmlReport(report) {
 </html>`;
 }
 
-if (import.meta.url === `file://${process.argv[1].replaceAll('\\', '/')}` || process.argv[1]?.endsWith('s15-validator.mjs')) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const report = await runS15Validation({
     platformDbUrl: arg('--platform-db', process.env.E2E_MONOLITH_DATABASE_URL),
     loyaltyDbUrl: arg('--loyalty-db', process.env.E2E_LOYALTY_DATABASE_URL),

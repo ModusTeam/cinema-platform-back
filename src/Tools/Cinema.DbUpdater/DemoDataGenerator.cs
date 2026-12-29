@@ -304,6 +304,8 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
 
         // 100 synthetic Ukrainian customers
         var customerSpecs = S6AccountSpec.BuildCustomers(refUtc);
+        var controls = customerSpecs.Where(c => c.TargetBalance.HasValue)
+            .Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
         var customerIdsByKey = new Dictionary<string, Guid>(StringComparer.Ordinal);
         var customerSpecsByKey = new Dictionary<string, S6CustomerSeedSpec>(StringComparer.Ordinal);
         var customerFactsExport = new List<object>(100);
@@ -364,7 +366,8 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                 key = cust.Key,
                 userId = existing.Id,
                 isNamed = cust.IsNamed,
-                targetTier = cust.TargetTier,
+                isControl = controls.Contains(cust.Key),
+                targetTier = controls.Contains(cust.Key) ? cust.TargetTier : null,
                 targetBalance = cust.TargetBalance,
                 scenarioSummary = cust.ScenarioSummary,
                 registeredAtUtc = regUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ"),
@@ -517,13 +520,13 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             }
         }
 
-        // B) 25 Cancelled sessions (days -1 .. +1, status = Cancelled so excluded from overlap constraint!)
+        // Cancelled screenings and their incidents must precede the snapshot.
         // First 15: cinema cancellation before start; Last 10: emergency interruption finalized to Cancelled!
         var adminId = serviceUserIds["svc-admin"];
         for (int c = 0; c < 25; c++)
         {
             var hallName = hallOrder[c % 5];
-            var date = refLocalDate.AddDays(c is >= 10 and < 15 ? 1 : -1);
+            var date = refLocalDate.AddDays(-1);
             var startUtc = KyivSlotToUtc(date, 10 + (c % 5) * 2, 0);
             var movieSpec = activeMovies[c % activeMovies.Count];
             var (is3D, evtType, audio, sub) = NextS5Attributes(hallName, movieSpec);
@@ -606,6 +609,10 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             return list;
         }
 
+        var seatTypeNameById = seatTypesByName.ToDictionary(kv => kv.Value.Id, kv => kv.Key);
+        var assigned = new Dictionary<string, int> { ["Standard"] = 0, ["Premium"] = 0, ["VIP"] = 0 };
+        var classTargets = new Dictionary<string, int> { ["Standard"] = 2925, ["Premium"] = 1125, ["VIP"] = 450 };
+        int allocated = 0;
         var usedSeatTracker = new Dictionary<Guid, HashSet<Guid>>();
         bool TryClaimSeats(Session session, string hallName, int count, Func<Seat, bool>? filter, out List<Seat> claimed)
         {
@@ -616,17 +623,36 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                 usedSeatTracker[session.Id.Value] = taken;
             }
             var seats = hallSeatsByName[hallName];
-            var candidates = seats.Where(s => !taken.Contains(s.Id.Value) && (filter is null || filter(s))).Take(count).ToList();
-            if (candidates.Count < count) return false;
-            foreach (var s in candidates) taken.Add(s.Id.Value);
-            claimed = candidates;
+            var groups = seats.Where(s => !taken.Contains(s.Id.Value) && (filter is null || filter(s)))
+                .GroupBy(s => seatTypeNameById[s.SeatTypeId]).ToDictionary(g => g.Key, g => new Queue<Seat>(g));
+            if (groups.Values.Sum(q => q.Count) < count) return false;
+            for (var i = 0; i < count; i++)
+            {
+                // Fill the largest cumulative shortfall. Reserve VIP capacity early since Classic has none.
+                var category = groups.Keys.Where(k => groups[k].Count > 0)
+                    .MaxBy(k => Math.Min(classTargets[k], (allocated + 1) * classTargets[k] / 4500m + (k == "VIP" ? 5 : 0)) - assigned[k])!;
+                var seat = groups[category].Dequeue();
+                taken.Add(seat.Id.Value);
+                claimed.Add(seat);
+                assigned[category]++;
+                allocated++;
+            }
             return true;
         }
 
-        var seatTypeNameById = seatTypesByName.ToDictionary(kv => kv.Value.Id, kv => kv.Key);
         var standardSeatTypeId = seatTypesByName["Standard"].Id;
 
         var exportedOrders = new List<object>(2000);
+        var customers = customerSpecs.ToDictionary(c => customerIdsByKey[c.Key]);
+        // Only budget the minimum base rate. Actual FEFO funding is enforced by Loyalty.
+        var budget = new Dictionary<Guid, int>();
+        var reservedBuyers = new[] { "cust-gold-used", "cust-vip", "cust-silver", "cust-gold-review", "cust-gold-pending", "cust-mixed" }
+            .Select(key => customerIdsByKey[key]).ToHashSet();
+        int additionalDiscounts = 0;
+        var timeline = new List<(DateTime At, Func<Task> Execute)>();
+        var orderIds = new List<EntityId<Order>>();
+        var completedIds = new HashSet<EntityId<Order>>();
+        HashSet<EntityId<Order>> existingOrders = [];
         var payRegistry = new List<object>(10);
         var demoRegistry = new Dictionary<string, object>(StringComparer.Ordinal);
         int ordersInsertedOrPresent = 0;
@@ -647,9 +673,11 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         var sessDemo05OnlyStdComfort = FindUpcomingByHall("Comfort", 1);    // 40/100 (all Prem+VIP sold -> only 60 Std left!)
         var sessDemo06NoAdjacentComfort = FindUpcomingByHall("Comfort", 2); // 50/100 checkerboard -> NO 2 adjacent seats!
 
+        var temporaryLounge = FindUpcomingByHall("Lounge", 2);
         var protectedUpcomingIds = new HashSet<Guid>
         {
             mixedControlSessionId,
+            temporaryLounge.Id.Value,
             sessDemo01EmptyClassic.Id.Value,
             sessDemo02SoldOutLounge.Id.Value,
             sessSoldOutClassic.Id.Value,
@@ -664,7 +692,88 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         };
         var generalUpcomingSessions = upcomingSessions.Where(s => !protectedUpcomingIds.Contains(s.Id.Value)).ToList();
 
-        async Task<(Guid OrderId, decimal CashPaid, int PointsUsed, decimal GoldDiscount, string? ProviderPaymentId)> CreateOrderWithTicketsAsync(
+        // Historical checkout inputs are cash ranges in UAH. Seat combinations must
+        // actually exist under S4. No points or tier are granted by Platform.
+        var historySessions = new List<Session>();
+        var historyOrders = new List<object>();
+        var historyIds = new List<EntityId<Order>>();
+        var historySimulator = MockPaymentProvider.CreateSeedBatch(
+            Options.Create(new PaymentProviderOptions { Provider = "Mock", MockStatePath = opts.MockStatePath + ".history" }),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<MockPaymentProvider>.Instance);
+
+        async Task ArchiveAsync(string buyer, DateOnly day, int minimum, int maximum,
+            bool premiere = false, int spend = 0, bool reverse = false, bool fixedDay = false)
+        {
+            var key = $"history-{buyer}-{day:yyyyMMdd}";
+            var movie = archivedMovies[historySessions.Count % archivedMovies.Count];
+            var eventType = premiere ? "PREMIERE" : "STANDARD";
+            var seats = hallSeatsByName["Grand"].GroupBy(s => seatTypeNameById[s.SeatTypeId])
+                .ToDictionary(group => group.Key, group => group.ToArray());
+            for (int offset = 0; offset < (fixedDay ? 1 : 7); offset++)
+            foreach (int hour in new[] { 18, 13, 8, 20 })
+            foreach (bool is3D in new[] { false, true })
+            {
+                var start = KyivSlotToUtc(day.AddDays(-offset), hour, 0);
+                if (historySessions.Any(s => Math.Abs((s.StartTime - start).TotalHours) < 5)) continue;
+                decimal Price(string type) => priceCalculator.CalculateTicketPrice(pricing,
+                    seatTypesByName[type].Id, start, is3D ? "3D" : "2D", eventType,
+                    S3ReferenceCatalog.DefaultCinemaTimeZone).TotalPrice;
+                var standard = Price("Standard");
+                var premium = Price("Premium");
+                var vip = Price("VIP");
+                for (int count = 1; count <= 10; count++)
+                for (int v = 0; v <= count; v++)
+                for (int p = 0; p <= count - v; p++)
+                {
+                    int s = count - v - p;
+                    decimal cash = s * standard + p * premium + v * vip - spend;
+                    if (cash < minimum || cash > maximum) continue;
+                    var selection = seats["Standard"].Take(s).Concat(seats["Premium"].Take(p))
+                        .Concat(seats["VIP"].Take(v)).ToList();
+                    var session = await EnsureSessionAsync(key, "Grand", movie, start, SessionStatus.Ended,
+                        is3D, eventType, langUk, null);
+                    historySessions.Add(session);
+                    PlanOrder(key, reverse ? "refunded" : "paid_completed", customerIdsByKey["cust-" + buyer],
+                        session, selection, reverse ? OrderStatus.Cancelled : OrderStatus.Paid,
+                        reverse ? TicketStatus.Refunded : TicketStatus.Valid, start.AddHours(-3),
+                        pointsToUse: spend, createPaymentAttempt: true, createRefund: reverse,
+                        refundReason: reverse ? "support" : null, historical: true);
+                    return;
+                }
+            }
+            throw new InvalidOperationException($"No S4 checkout for {key}, cash {minimum}..{maximum}.");
+        }
+
+        async Task PlanHistoryAsync()
+        {
+            DateOnly Ago(int days) => refLocalDate.AddDays(-days);
+            await ArchiveAsync("bronze", Ago(38), 2500, 2530);
+            await ArchiveAsync("silver", Ago(94), 3600, 3610, true);
+            await ArchiveAsync("silver", Ago(84), 3550, 3560, true);
+            await ArchiveAsync("birthday", Ago(72), 4000, 4030);
+            await ArchiveAsync("debt", Ago(61), 1780, 1800, true, reverse: true);
+            foreach (var buyer in new[] { "gold", "gold-used", "mixed" })
+            {
+                await ArchiveAsync(buyer, Ago(200), 3600, 3620);
+                await ArchiveAsync(buyer, Ago(180), 3600, 3620, spend: buyer == "gold-used" ? 100 : 0);
+                if (buyer == "gold-used")
+                {
+                    await ArchiveAsync(buyer, Ago(150), 560, 570);
+                    continue;
+                }
+                await ArchiveAsync(buyer, Ago(140), 3480, 3490);
+                await ArchiveAsync(buyer, Ago(120), 3480, 3490);
+            }
+            await ArchiveAsync("expired", Ago(820), 2690, 2710, true);
+            await ArchiveAsync("expired", Ago(805), 2690, 2710, true);
+            await ArchiveAsync("expired", Ago(785), 200, 220, spend: 100);
+            foreach (var (days, min, max) in new[] { (1,890,910), (3,780,790), (7,1120,1130),
+                         (14,560,570), (30,1560,1570), (90,1340,1349) })
+                await ArchiveAsync("expiring", refLocalDate.AddDays(days).AddYears(-1), min, max,
+                    premiere: true, fixedDay: true);
+        }
+
+        (Guid OrderId, decimal CashPaid, int PointsUsed, decimal GoldDiscount) PlanOrder(
             string key,
             string category,
             Guid userId,
@@ -681,9 +790,16 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             bool createRefund = false,
             string? refundReason = null,
             bool markPartialUsedBeforeRefund = false,
-            int usedTicketCount = 0)
+            int usedTicketCount = 0, bool historical = false)
         {
             var oid = new EntityId<Order>(Id(opts.Seed, $"s7:order:{key}"));
+            if (bookingTimeUtc > refUtc || seats.Count is < 1 or > 10 || seats.DistinctBy(s => s.Id).Count() != seats.Count ||
+                seats.Any(s => s.HallId != session.HallId))
+                throw new InvalidOperationException($"Invalid booking {key}.");
+            if (bookingTimeUtc < refUtc.AddDays(-customers[userId].RegisteredDaysAgo))
+                userId = NextActiveCustomer(bookingTimeUtc);
+            (historical ? historyIds : orderIds).Add(oid);
+            if (!historical && category == "paid_completed") completedIds.Add(oid);
             var meta = sessionMetaById[session.Id.Value];
             var fmtName = meta.Is3D ? "3D" : "2D";
 
@@ -718,166 +834,258 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             int actualPoints = Math.Min(pointsToUse, (int)Math.Floor(afterGold / 2m));
             if (actualPoints < 25) actualPoints = 0;
             decimal cashPaid = afterGold - actualPoints;
-
-            string payKey = $"pay-demo-{opts.Seed}-{key}";
-            string refKey = $"ref-demo-{opts.Seed}-{key}";
-            string? providerPaymentId = null;
-
-            if (createPaymentAttempt && cashPaid > 0m)
+            if (!historical && category == "paid_completed")
             {
-                // Execute through MockPaymentProvider D2 contract (idempotent on key!)
-                await simulator.PrepareScenarioAsync(
-                    payKey,
-                    new MockScenarioConfig(paymentBehavior, declineReasonCode, OrderReference: oid.Value.ToString("D")),
-                    ct);
-
-                try
+                var reward = Math.Min(200, (int)decimal.Floor(cashPaid * 0.03m));
+                timeline.Add((meta.EndUtc, () =>
                 {
-                    var payRes = await simulator.CreatePaymentAsync(
-                        new CreatePaymentProviderRequest(Id(opts.Seed, $"s8:attempt:{key}"), payKey, cashPaid, "UAH", "demo_synthetic_method"),
-                        ct);
-                    if (payRes.Status == PaymentProviderStatus.Conflict)
-                        throw new InvalidOperationException($"Payment replay conflict for {key}.");
-                    if ((createRefund || targetOrderStatus == OrderStatus.Paid) &&
-                        (payRes.Status != PaymentProviderStatus.Succeeded || payRes.Amount != cashPaid || payRes.Currency != "UAH"))
-                        throw new InvalidOperationException($"Payment was not confirmed for {key}.");
-                    // Preserve what Platform observed on the first delivery, even after lookup.
-                    providerPaymentId = paymentBehavior is MockPaymentBehavior.TimeoutAfterSuccess or MockPaymentBehavior.TimeoutAfterDecline
-                        ? null : payRes.ProviderPaymentId;
-                }
-                catch (TimeoutException)
-                {
-                    // TimeoutAfterSuccess (PAY-06) / TimeoutAfterDecline (PAY-07): simulator persisted decision, Platform sees Unknown!
-                    providerPaymentId = null;
-                }
-
-                if (createRefund && providerPaymentId is not null)
-                {
-                    var refund = await simulator.CreateRefundAsync(
-                        new CreateRefundProviderRequest(Id(opts.Seed, $"s8:refund:{key}"), refKey, providerPaymentId, cashPaid, "UAH"),
-                        ct);
-                    if (refund.Status != PaymentProviderStatus.Succeeded || string.IsNullOrWhiteSpace(refund.ProviderRefundId)
-                        || refund.Amount != cashPaid || refund.Currency != "UAH")
-                        throw new InvalidOperationException($"Refund was not confirmed for {key}.");
-                }
+                    budget[userId] = budget.GetValueOrDefault(userId) + reward;
+                    return Task.CompletedTask;
+                }));
             }
 
-            if (cashPaid > 0 && (createRefund || targetOrderStatus == OrderStatus.Paid) && string.IsNullOrWhiteSpace(providerPaymentId))
-                throw new InvalidOperationException($"Payment reference missing for {key}.");
+            timeline.Add((bookingTimeUtc, ExecuteAsync));
+            return (oid.Value, cashPaid, actualPoints, goldDiscount);
 
-            var existingOrder = await db.Orders.FirstOrDefaultAsync(o => o.Id == oid, ct);
-            if (existingOrder is null)
+            async Task ExecuteAsync()
             {
-                var order = Order.New(oid, totalBeforeGold, userId, session.Id, bookingTimeUtc);
-                if (goldDiscount > 0m) order.ApplyGoldDiscount(goldDiscount);
-                if (actualPoints > 0) order.ApplyLoyaltyDiscount(actualPoints);
-
-                switch (targetOrderStatus)
+                var provider = historical ? historySimulator : simulator;
+                bool ordinary = category == "paid_future" && !applyGold && pointsToUse == 0 &&
+                    additionalDiscounts < 274 && customers[userId].Key != "cust-bulk";
+                if (ordinary || (createRefund && pointsToUse > 0))
                 {
-                    case OrderStatus.Paid:
-                        order.MarkAsPaid(providerPaymentId ?? $"points-{oid.Value:N}", cashPaid > 0m ? "UAH" : null, bookingTimeUtc.AddMinutes(1));
-                        break;
-                    case OrderStatus.PaymentProcessing:
-                        order.StartPayment();
-                        break;
-                    case OrderStatus.PaymentOutcomeUnknown:
-                        order.StartPayment();
-                        order.MarkPaymentOutcomeUnknown();
-                        break;
-                    case OrderStatus.Failed:
-                        order.StartPayment();
-                        order.MarkAsFailed();
-                        break;
-                    case OrderStatus.Expired:
-                        order.MarkAsExpired();
-                        break;
-                    case OrderStatus.Cancelled:
-                        if (createRefund)
-                            order.MarkAsPaid(providerPaymentId ?? $"points-{oid.Value:N}", cashPaid > 0m ? "UAH" : null, bookingTimeUtc.AddMinutes(1));
-                        order.MarkAsCancelled();
-                        break;
+                    var selected = budget.Where(pair => !reservedBuyers.Contains(pair.Key) && pair.Value >= 25)
+                        .OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).FirstOrDefault();
+                    actualPoints = selected.Value >= 25 ? 25 : 0;
+                    if (actualPoints > 0)
+                    {
+                        userId = selected.Key;
+                        budget[userId] -= actualPoints;
+                        if (ordinary) additionalDiscounts++;
+                    }
+                    cashPaid = afterGold - actualPoints;
+                }
+                if (createRefund && actualPoints > 0 && userId == customerIdsByKey["cust-refund"])
+                    demoRegistry.TryAdd("DEMO-10", new
+                    {
+                        name = "Повне повернення", account = "refund@demo.example", orderId = oid.Value,
+                        sessionId = session.Id.Value, expected = "Order Cancelled, Ticket Refunded, гроші й бали відновлені"
+                    });
+                string payKey = historical ? $"archive-{opts.Seed}-{key}" : $"pay-demo-{opts.Seed}-{key}";
+                var attemptId = Id(opts.Seed, $"s8:attempt:{key}");
+                var refundId = Id(opts.Seed, $"s8:refund:{key}");
+                RefundOperation? operation = null;
+                RefundProviderObservation? observation = null;
+                string? providerPaymentId = null;
+
+                if (createPaymentAttempt && cashPaid > 0m)
+                {
+                    // Execute through MockPaymentProvider D2 contract (idempotent on key!)
+                    await provider.PrepareScenarioAsync(
+                        payKey,
+                        new MockScenarioConfig(paymentBehavior, declineReasonCode, OrderReference: oid.Value.ToString("D")),
+                        ct);
+
+                    try
+                    {
+                        provider.SetSeedOperationTime(bookingTimeUtc.AddMinutes(1));
+                        var payRes = await provider.CreatePaymentAsync(
+                            new CreatePaymentProviderRequest(Id(opts.Seed, $"s8:attempt:{key}"), payKey, cashPaid, "UAH", "demo_synthetic_method"),
+                            ct);
+                        if (payRes.Status == PaymentProviderStatus.Conflict)
+                            throw new InvalidOperationException($"Payment replay conflict for {key}.");
+                        if ((createRefund || targetOrderStatus == OrderStatus.Paid) &&
+                            (payRes.Status != PaymentProviderStatus.Succeeded || payRes.Amount != cashPaid || payRes.Currency != "UAH"))
+                            throw new InvalidOperationException($"Payment was not confirmed for {key}.");
+                        // Preserve what Platform observed on the first delivery, even after lookup.
+                        providerPaymentId = paymentBehavior is MockPaymentBehavior.TimeoutAfterSuccess or MockPaymentBehavior.TimeoutAfterDecline
+                            ? null : payRes.ProviderPaymentId;
+                    }
+                    catch (TimeoutException)
+                    {
+                        // TimeoutAfterSuccess (PAY-06) / TimeoutAfterDecline (PAY-07): simulator persisted decision, Platform sees Unknown!
+                        providerPaymentId = null;
+                    }
+
+                    if (createRefund && providerPaymentId is not null)
+                    {
+                        var approved = historical ? refUtc.AddMinutes(-10) : refundReason switch
+                        {
+                            "emergency_interruption" => session.StartTime.AddMinutes(10),
+                            "cinema_prestart_cancel" => session.StartTime.AddHours(-1),
+                            _ => bookingTimeUtc.AddHours(1)
+                        };
+                        operation = RefundOperation.Create(refundId, oid.Value, userId, session.Id.Value, providerPaymentId,
+                            cashPaid, "UAH", bookingTimeUtc.AddMinutes(1), approved,
+                            refundReason == "client_self_cancel" ? userId : adminId, refundReason!,
+                            JsonSerializer.Serialize(new { session.StartTime, refundReason, bookingTimeUtc }));
+                        var claim = Id(opts.Seed, $"s8:claim:{key}");
+                        if (!operation.TryClaim(claim, approved, TimeSpan.FromMinutes(1)))
+                            throw new InvalidOperationException($"Cannot claim refund for {key}.");
+                        provider.SetSeedOperationTime(approved);
+                        var refund = await provider.CreateRefundAsync(
+                            new CreateRefundProviderRequest(refundId, operation.ProviderKey, providerPaymentId, cashPaid, "UAH"),
+                            ct);
+                        if (refund.Status != PaymentProviderStatus.Succeeded || string.IsNullOrWhiteSpace(refund.ProviderRefundId)
+                            || refund.Amount != cashPaid || refund.Currency != "UAH")
+                            throw new InvalidOperationException($"Refund was not confirmed for {key}.");
+                        operation.Resolve(RefundState.Succeeded, approved, null);
+                        observation = RefundProviderObservation.Create(refundId, claim, RefundState.Succeeded,
+                            refund.ProviderRefundId, null, approved, approved);
+                    }
                 }
 
-                db.Orders.Add(order);
+                if (cashPaid > 0 && (createRefund || targetOrderStatus == OrderStatus.Paid) && string.IsNullOrWhiteSpace(providerPaymentId))
+                    throw new InvalidOperationException($"Payment reference missing for {key}.");
 
-                for (int ti = 0; ti < seats.Count; ti++)
+                if (!existingOrders.Contains(oid))
                 {
-                    var seat = seats[ti];
-                    var b = breakdowns[seat.Id];
-                    var tid = new EntityId<Ticket>(Id(opts.Seed, $"s7:ticket:{key}:{ti}"));
-                    var ticket = Ticket.Reserve(tid, b.TotalPrice, oid, session.Id, seat.Id, seatTypeNameById[seat.SeatTypeId]);
-                    ticket.SetPricingBreakdown(b.BasePrice, b.FormatSurcharge, b.EventSurcharge, standardPrice, b.PricingVersion);
-                    if (goldSeat is not null && seat.Id == goldSeat.Id)
-                        ticket.ApplyGoldUpgrade(standardPrice);
-
-                    switch (targetTicketStatus)
+                    var order = Order.New(oid, totalBeforeGold, userId, session.Id, bookingTimeUtc);
+                    if (createPaymentAttempt)
                     {
-                        case TicketStatus.Valid:
-                            ticket.ConfirmPurchase(order);
-                            if (ti < usedTicketCount)
-                                ticket.MarkAsUsed(session.StartTime.AddMinutes(-10));
+                        var started = bookingTimeUtc.AddMinutes(1);
+                        var attempt = CheckoutAttempt.Start(order, goldSeat != null, actualPoints > 0,
+                            payKey, nowUtc: started, attemptId: attemptId);
+                        if (goldSeat != null)
+                        {
+                            order.BeginGoldCheckout(Id(opts.Seed, $"s7:ticket:{key}:{seats.IndexOf(goldSeat)}"), prices[goldSeat.Id]);
+                            order.ConfirmGoldUse();
+                            order.ApplyGoldDiscount(goldDiscount);
+                            order.BeginGoldPayment();
+                        }
+                        if (actualPoints > 0)
+                            attempt.BeginDebit(order, actualPoints, DeterministicGuid.Create($"deduct-{oid.Value}").ToString(), cashPaid, "UAH");
+                        attempt.BeginPaymentDispatch(order, payKey, cashPaid, "UAH", started);
+                        if (targetOrderStatus == OrderStatus.Paid || createRefund)
+                        {
+                            attempt.ObservePaymentSucceeded(order, providerPaymentId!);
+                            order.CompleteGoldCheckout();
+                            attempt.Close(order, closedAtUtc: started);
+                        }
+                        else if (targetOrderStatus == OrderStatus.Failed)
+                        {
+                            attempt.ObservePaymentDeclined(order);
+                            attempt.Close(order, closedAtUtc: started);
+                        }
+                        else if (targetOrderStatus == OrderStatus.PaymentOutcomeUnknown)
+                            attempt.ObservePaymentUnknown(order);
+                        db.CheckoutAttempts.Add(attempt);
+                        if (operation != null && observation != null)
+                        {
+                            db.RefundOperations.Add(operation);
+                            db.Set<RefundProviderObservation>().Add(observation);
+                        }
+                    }
+                    if (actualPoints > 0) order.ApplyLoyaltyDiscount(actualPoints);
+
+                    switch (targetOrderStatus)
+                    {
+                        case OrderStatus.Paid:
+                            order.MarkAsPaid(providerPaymentId ?? $"points-{oid.Value:N}", cashPaid > 0m ? "UAH" : null, bookingTimeUtc.AddMinutes(1));
                             break;
-                        case TicketStatus.Used:
-                            ticket.ConfirmPurchase(order);
-                            ticket.MarkAsUsed(session.StartTime.AddMinutes(-10));
+                        case OrderStatus.PaymentProcessing:
                             break;
-                        case TicketStatus.Released:
-                            ticket.ReleaseReservation(order);
+                        case OrderStatus.PaymentOutcomeUnknown:
+                            order.MarkPaymentOutcomeUnknown();
                             break;
-                        case TicketStatus.Refunded:
-                            // Confirm via synthetic paid state then refund cleanly (preserving S5.1 Used proof if emergency!)
-                            var tempPaidOrder = Order.New(oid, totalBeforeGold, userId, session.Id, bookingTimeUtc);
-                            tempPaidOrder.MarkAsPaid(providerPaymentId ?? $"points-{oid.Value:N}", cashPaid > 0m ? "UAH" : null, bookingTimeUtc.AddMinutes(1));
-                            ticket.ConfirmPurchase(tempPaidOrder);
-                            if (markPartialUsedBeforeRefund && ti == 0)
-                            {
-                                ticket.MarkAsUsed(session.StartTime.AddMinutes(-5));
-                                ticket.MarkAsRefundedForSessionIncident();
-                            }
-                            else
-                            {
-                                ticket.MarkAsRefunded();
-                            }
+                        case OrderStatus.Failed:
+                            order.MarkAsFailed();
+                            break;
+                        case OrderStatus.Expired:
+                            order.MarkAsExpired();
+                            break;
+                        case OrderStatus.Cancelled:
+                            if (createRefund)
+                                order.MarkAsPaid(providerPaymentId ?? $"points-{oid.Value:N}", cashPaid > 0m ? "UAH" : null, bookingTimeUtc.AddMinutes(1));
+                            order.MarkAsCancelled();
                             break;
                     }
 
-                    db.Tickets.Add(ticket);
+                    db.Orders.Add(order);
+
+                    for (int ti = 0; ti < seats.Count; ti++)
+                    {
+                        var seat = seats[ti];
+                        var b = breakdowns[seat.Id];
+                        var tid = new EntityId<Ticket>(Id(opts.Seed, $"s7:ticket:{key}:{ti}"));
+                        var ticket = Ticket.Reserve(tid, b.TotalPrice, oid, session.Id, seat.Id, seatTypeNameById[seat.SeatTypeId]);
+                        ticket.SetPricingBreakdown(b.BasePrice, b.FormatSurcharge, b.EventSurcharge, standardPrice, b.PricingVersion);
+                        if (goldSeat is not null && seat.Id == goldSeat.Id)
+                            ticket.ApplyGoldUpgrade(standardPrice);
+
+                        switch (targetTicketStatus)
+                        {
+                            case TicketStatus.Valid:
+                                ticket.ConfirmPurchase(order);
+                                if (ti < usedTicketCount)
+                                    ticket.MarkAsUsed(session.StartTime.AddMinutes(-10));
+                                break;
+                            case TicketStatus.Used:
+                                ticket.ConfirmPurchase(order);
+                                ticket.MarkAsUsed(session.StartTime.AddMinutes(-10));
+                                break;
+                            case TicketStatus.Released:
+                                ticket.ReleaseReservation(order);
+                                break;
+                            case TicketStatus.Refunded:
+                                // Confirm via synthetic paid state then refund cleanly (preserving S5.1 Used proof if emergency!)
+                                var tempPaidOrder = Order.New(oid, totalBeforeGold, userId, session.Id, bookingTimeUtc);
+                                tempPaidOrder.MarkAsPaid(providerPaymentId ?? $"points-{oid.Value:N}", cashPaid > 0m ? "UAH" : null, bookingTimeUtc.AddMinutes(1));
+                                ticket.ConfirmPurchase(tempPaidOrder);
+                                if (markPartialUsedBeforeRefund && ti == 0)
+                                {
+                                    ticket.MarkAsUsed(session.StartTime.AddMinutes(-5));
+                                    ticket.MarkAsRefundedForSessionIncident();
+                                }
+                                else
+                                {
+                                    ticket.MarkAsRefunded();
+                                }
+                                break;
+                        }
+
+                        db.Tickets.Add(ticket);
+                    }
                 }
+
+                ordersInsertedOrPresent++;
+                int vipCount = seats.Count(s => seatTypeNameById[s.SeatTypeId] == "VIP");
+                (historical ? historyOrders : exportedOrders).Add(new
+                {
+                    key,
+                    category,
+                    orderId = oid.Value,
+                    userId,
+                    sessionId = session.Id.Value,
+                    hallName = meta.HallName,
+                    eventType = meta.EventType,
+                    is3D = meta.Is3D,
+                    sessionStartUtc = meta.StartUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ"),
+                    sessionEndUtc = meta.EndUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ"),
+                    orderStatus = targetOrderStatus.ToString(),
+                    seatIds = seats.Select(s => s.Id.Value).ToArray(),
+                    ticketCount = seats.Count,
+                    vipTicketCount = vipCount,
+                    totalBeforeGold,
+                    goldDiscount,
+                    goldApplied = goldDiscount > 0m,
+                    goldSeatClass = goldSeat is not null ? seatTypeNameById[goldSeat.SeatTypeId] : null,
+                    pointsUsed = actualPoints,
+                    cashPaid,
+                    currency = cashPaid > 0m ? "UAH" : null,
+                    attemptId = createPaymentAttempt ? (Guid?)attemptId : null,
+                    debitKey = actualPoints > 0 ? DeterministicGuid.Create($"deduct-{oid.Value}").ToString() : null,
+                    refundKey = actualPoints > 0 && createRefund ? DeterministicGuid.Create($"refund-{oid.Value}").ToString() : null,
+                    refundOperationId = operation?.Id,
+                    refundAtUtc = operation?.ApprovedAtUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                    paymentKey = createPaymentAttempt ? payKey : null,
+                    providerPaymentId,
+                    declineReasonCode,
+                    refunded = createRefund,
+                    refundReason,
+                    bookingTimeUtc = bookingTimeUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ")
+                });
             }
-
-            ordersInsertedOrPresent++;
-            int vipCount = seats.Count(s => seatTypeNameById[s.SeatTypeId] == "VIP");
-            exportedOrders.Add(new
-            {
-                key,
-                category,
-                orderId = oid.Value,
-                userId,
-                sessionId = session.Id.Value,
-                hallName = meta.HallName,
-                eventType = meta.EventType,
-                is3D = meta.Is3D,
-                sessionStartUtc = meta.StartUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ"),
-                sessionEndUtc = meta.EndUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ"),
-                orderStatus = targetOrderStatus.ToString(),
-                ticketCount = seats.Count,
-                vipTicketCount = vipCount,
-                totalBeforeGold,
-                goldDiscount,
-                goldApplied = goldDiscount > 0m,
-                goldSeatClass = goldSeat is not null ? seatTypeNameById[goldSeat.SeatTypeId] : null,
-                pointsUsed = actualPoints,
-                cashPaid,
-                currency = cashPaid > 0m ? "UAH" : null,
-                paymentKey = createPaymentAttempt ? payKey : null,
-                providerPaymentId,
-                declineReasonCode,
-                refunded = createRefund,
-                refundReason,
-                bookingTimeUtc = bookingTimeUtc.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ")
-            });
-
-            return (oid.Value, cashPaid, actualPoints, goldDiscount, providerPaymentId);
         }
 
         // ---------------------------------------------------------------------
@@ -888,6 +1096,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         var concentratedTargets = new List<(string Label, Session Sess, string Hall, int SeatsNeeded, Func<Seat, bool>? Filter)>
         {
             ("DEMO-02-Lounge-50of50", sessDemo02SoldOutLounge, "Lounge", 50, null),
+            ("DEMO-07-Lounge-45of50", temporaryLounge, "Lounge", 45, null),
             ("Classic-120of120", sessSoldOutClassic, "Classic", 120, null),
             ("DEMO-03-Grand-179of180", sessDemo03LastSeatGrand, "Grand", 179, null),
             ("Grand-178of180", sessGrand178, "Grand", 178, null),
@@ -925,16 +1134,20 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             return val;
         }
 
-        int custCursor = 0;
-        Guid NextActiveCustomer()
+        var cursors = new Dictionary<string, int>();
+        Guid NextActiveCustomer(DateTime? at = null, string? tier = null)
         {
             // Skip `new` (index 0) and `cust-bday-no-prev` (index 28, S13 today #6: 0 prior purchases!)
-            for (;;)
+            for (int n = 0; n < 99; n++)
             {
-                var idx = 1 + (custCursor++ % 99);
-                if (idx == 28) continue;
+                var bucket = tier ?? "general";
+                var cursor = cursors.GetValueOrDefault(bucket);
+                cursors[bucket] = cursor + 1;
+                var idx = 1 + (cursor % 99);
+                if (controls.Contains(customerSpecs[idx].Key) || idx == 28 || (tier != null && customerSpecs[idx].TargetTier != tier) || at < refUtc.AddDays(-customerSpecs[idx].RegisteredDaysAgo)) continue;
                 return customerIdsByKey[customerSpecs[idx].Key];
             }
+            throw new InvalidOperationException("No eligible registered customer.");
         }
 
         foreach (var (label, sess, hallName, needed, filter) in concentratedTargets)
@@ -949,7 +1162,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                     futurePool.Add(sz);
                     break;
                 }
-                await CreateOrderWithTicketsAsync(
+                PlanOrder(
                     $"fut-{futureIdx++:000}", "paid_future", NextActiveCustomer(), sess, seats,
                     OrderStatus.Paid, TicketStatus.Valid, refUtc.AddHours(-4 - (futureIdx % 48)),
                     createPaymentAttempt: true);
@@ -963,6 +1176,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         // Remaining future Paid orders spread across generalUpcomingSessions (also ensuring DEMO-11..17!)
         futurePool.Insert(0, 4);
         int genUpCursor = 0;
+        bool plannedDebtSpend = false;
         while (futurePool.Count > 0)
         {
             int sz = futurePool[0];
@@ -972,16 +1186,19 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             bool goldOnly = sz == 2 && !demoRegistry.ContainsKey("DEMO-12");
             bool goldPoints = sz == 2 && !goldOnly && !demoRegistry.ContainsKey("DEMO-13");
             bool pointsOnly = sz == 2 && !goldOnly && !goldPoints && !demoRegistry.ContainsKey("DEMO-11");
-            Guid buyerId = bulk ? customerIdsByKey["cust-bulk"]
+            bool debtSpend = !plannedDebtSpend && !bulk && !goldOnly && !goldPoints && !pointsOnly && idxNow >= 310;
+            plannedDebtSpend |= debtSpend;
+            Guid buyerId = debtSpend ? customerIdsByKey["cust-debt"] : bulk ? customerIdsByKey["cust-bulk"]
                 : goldOnly ? customerIdsByKey["cust-gold-used"]
                 : goldPoints ? customerIdsByKey["cust-vip"]
                 : pointsOnly ? customerIdsByKey["cust-silver"]
                 : NextActiveCustomer();
             bool useGold = goldOnly || goldPoints;
-            int pts = goldPoints || pointsOnly ? 75 : 0;
+            // Silver earns 162 + 200. PAY-04 holds 50 and DEMO-11 spends the rest above 250.
+            int pts = debtSpend ? 50 : pointsOnly ? 62 : goldPoints ? 75 : 0;
             var (sess, seats) = ClaimUpcoming(genUpCursor++, sz, useGold);
 
-            var res = await CreateOrderWithTicketsAsync(
+            var res = PlanOrder(
                 $"fut-{idxNow:000}", "paid_future", buyerId, sess, seats,
                 OrderStatus.Paid, TicketStatus.Valid, refUtc.AddHours(-2 - (idxNow % 36)),
                 pointsToUse: pts, applyGold: useGold, createPaymentAttempt: true);
@@ -995,12 +1212,14 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             else if (bulk)
                 demoRegistry["DEMO-15"] = new { name = "Групове замовлення BULK", account = "bulk@demo.example", orderId = res.OrderId, sessionId = sess.Id.Value, ticketCount = sz, expected = "Замовлення >= 4 квитків дає +1 BULK після завершення показу" };
             else if (!demoRegistry.ContainsKey("DEMO-17"))
-                demoRegistry["DEMO-17"] = new { name = "Два контролери сканують один квиток", account = "controller1@demo.example / controller2@demo.example", orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Рівно один вхід підтверджено, другий отримує Ticket.Used/Ticket.Busy" };
+                demoRegistry["DEMO-17"] = new { name = "Два контролери сканують один квиток", account = "controller1@demo.example / controller2@demo.example", ticketId = Id(opts.Seed, $"s7:ticket:fut-{idxNow:000}:0"), scanAtUtc = sess.StartTime.AddMinutes(-5), orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Рівно один вхід підтверджено, другий отримує Ticket.Used/Ticket.Busy" };
         }
 
         // ---------------------------------------------------------------------
         // 7B. COMPLETED PAID ORDERS (650 orders / 1,450 tickets: 1,250 Used + 200 Valid unscanned!)
         // ---------------------------------------------------------------------
+        var goldBuyers = new[] { "cust-vip", "cust-gold-pending", "cust-gold-review" };
+        int goldCursor = 0;
         var pastSizes = ExpandSizes(186, 287, 80, 65, 26, 6);
         int usedRemaining = 1250;
         Guid? demo16Order1 = null;
@@ -1009,7 +1228,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             int sz = pastSizes[i];
             var sess = endedSessions[i == 1 ? 0 : i % endedSessions.Count];
             var meta = sessionMetaById[sess.Id.Value];
-            TryClaimSeats(sess, meta.HallName, sz, null, out var seats);
+            if (!TryClaimSeats(sess, meta.HallName, sz, null, out var seats)) throw new InvalidOperationException("Missing completed seats.");
 
             int usedInOrder = 0;
             if (usedRemaining > 0)
@@ -1026,20 +1245,22 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                 usedRemaining -= usedInOrder;
             }
 
-            Guid buyer = i == 0 || i == 1 ? customerIdsByKey["cust-silver"] : NextActiveCustomer();
-            int pts = (i % 5 == 0) ? 50 : 0;
-            bool useGold = (i < 10 && sz >= 2 && meta.HallName != "Classic");
-            var res = await CreateOrderWithTicketsAsync(
+            // 50 cycles of 6 SILVER, 4 BRONZE and 3 GOLD customers.
+            string tier = (i % 13) switch { < 6 => "SILVER", < 10 => "BRONZE", _ => "GOLD" };
+            Guid buyer = i < 2 ? customerIdsByKey["cust-bulk"]
+                : tier == "GOLD" ? customerIdsByKey[goldBuyers[goldCursor++ % goldBuyers.Length]]
+                : NextActiveCustomer(meta.StartUtc.AddHours(-6), tier);
+            var res = PlanOrder(
                 $"past-{i:000}", "paid_completed", buyer, sess, seats,
                 OrderStatus.Paid, TicketStatus.Valid, meta.StartUtc.AddHours(-6),
-                pointsToUse: pts, applyGold: useGold, createPaymentAttempt: true,
+                createPaymentAttempt: true,
                 usedTicketCount: usedInOrder);
 
             if (i == 0) { demo16Order1 = res.OrderId; }
             if (i == 1 && demo16Order1.HasValue)
-                demoRegistry["DEMO-16"] = new { name = "Кілька покупок клієнта на один сеанс", account = "silver@demo.example", sessionId = sess.Id.Value, orderIds = new[] { demo16Order1.Value, res.OrderId }, expected = "Рівно один кваліфікаційний візит на пару клієнт-сеанс (VAL-09)" };
+                demoRegistry["DEMO-16"] = new { name = "Кілька покупок клієнта на один сеанс", account = "bulk@demo.example", sessionId = sess.Id.Value, orderIds = new[] { demo16Order1.Value, res.OrderId }, expected = "Рівно один кваліфікаційний візит на пару клієнт-сеанс (VAL-09)" };
             if (!demoRegistry.ContainsKey("DEMO-19") && sz >= 2 && usedInOrder == 1)
-                demoRegistry["DEMO-19"] = new { name = "Частина квитків замовлення використана", account = "silver@demo.example", orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Звичайне повернення заборонене, Used не переходить назад у Valid" };
+                demoRegistry["DEMO-19"] = new { name = "Частина квитків замовлення використана", account = "bulk@demo.example", orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Звичайне повернення заборонене, Used не переходить назад у Valid" };
         }
 
         // ---------------------------------------------------------------------
@@ -1048,17 +1269,17 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         var pendingSizes = ExpandSizes(3, 12, 3, 1, 1, 0);
         for (int i = 0; i < pendingSizes.Count; i++)
         {
-            var sess = generalUpcomingSessions[(i + 50) % generalUpcomingSessions.Count];
+            var sess = i == 0 ? temporaryLounge : generalUpcomingSessions[(i + 50) % generalUpcomingSessions.Count];
             var meta = sessionMetaById[sess.Id.Value];
-            TryClaimSeats(sess, meta.HallName, pendingSizes[i], null, out var seats);
+            if (!TryClaimSeats(sess, meta.HallName, pendingSizes[i], null, out var seats)) throw new InvalidOperationException("Missing pending seats.");
             Guid buyer = i == 0 ? customerIdsByKey["cust-booking"]
                        : i == 1 ? customerIdsByKey["cust-gold-reserved"]
                        : NextActiveCustomer();
-            var res = await CreateOrderWithTicketsAsync(
+            var res = PlanOrder(
                 $"pend-{i:00}", "pending", buyer, sess, seats,
                 OrderStatus.Pending, TicketStatus.Reserved, refUtc.AddMinutes(-5));
             if (i == 0)
-                demoRegistry["DEMO-07"] = new { name = "Активне бронювання", account = "booking@demo.example", orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Order Pending + Ticket Reserved, місце зайняте до TTL" };
+                demoRegistry["DEMO-07"] = new { name = "Активне бронювання", account = "booking@demo.example", sessionStatus = sess.Status.ToString(), orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Order Pending + Ticket Reserved, місце зайняте до TTL" };
         }
 
         // ---------------------------------------------------------------------
@@ -1069,7 +1290,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             ("PAY-01", OrderStatus.PaymentProcessing, MockPaymentBehavior.Pending, "cust-bronze", false, false, "Очікування підтвердження банку"),
             ("PAY-02", OrderStatus.PaymentProcessing, MockPaymentBehavior.RequiresAction, "cust-silver", false, false, "Очікування 3D Secure"),
             ("PAY-03", OrderStatus.PaymentProcessing, MockPaymentBehavior.DelayedSuccess, "cust-035", false, false, "Затримка webhook"),
-            ("PAY-04", OrderStatus.PaymentProcessing, MockPaymentBehavior.Pending, "cust-036", true, false, "Змішана оплата з балами"),
+            ("PAY-04", OrderStatus.PaymentProcessing, MockPaymentBehavior.Pending, "cust-silver", true, false, "Змішана оплата з балами"),
             ("PAY-05", OrderStatus.PaymentProcessing, MockPaymentBehavior.RequiresAction, "cust-gold-pending", false, true, "GOLD і очікування автентифікації"),
             ("PAY-06", OrderStatus.PaymentOutcomeUnknown, MockPaymentBehavior.TimeoutAfterSuccess, "cust-037", false, false, "Втрата відповіді після списання, lookup підтвердить успіх"),
             ("PAY-07", OrderStatus.PaymentOutcomeUnknown, MockPaymentBehavior.TimeoutAfterDecline, "cust-038", false, false, "Втрата відповіді після відмови, lookup підтвердить відмову"),
@@ -1082,7 +1303,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         {
             var ps = paySpecs[i];
             var (sess, seats) = ClaimUpcoming(i + 80, 2, ps.UseGold);
-            var res = await CreateOrderWithTicketsAsync(
+            var res = PlanOrder(
                 ps.Code.ToLowerInvariant(), ps.OrderSt == OrderStatus.PaymentProcessing ? "payment_processing" : "payment_unknown",
                 customerIdsByKey[ps.BuyerKey], sess, seats,
                 ps.OrderSt, TicketStatus.Reserved, refUtc.AddMinutes(-8),
@@ -1093,6 +1314,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             payRegistry.Add(new
             {
                 id = ps.Code,
+                attemptId = Id(opts.Seed, $"s8:attempt:{ps.Code.ToLowerInvariant()}"),
                 orderId = res.OrderId,
                 sessionId = sess.Id.Value,
                 account = customerSpecsByKey[ps.BuyerKey].Email,
@@ -1116,8 +1338,9 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         {
             var sess = endedSessions[(i + 100) % endedSessions.Count];
             var meta = sessionMetaById[sess.Id.Value];
-            var seats = hallSeatsByName[meta.HallName].Take(expiredSizes[i]).ToList(); // Released doesn't occupy unique index!
-            var res = await CreateOrderWithTicketsAsync(
+            if (!TryClaimSeats(sess, meta.HallName, expiredSizes[i], null, out var seats))
+                throw new InvalidOperationException("Insufficient seats for expired order.");
+            var res = PlanOrder(
                 $"exp-{i:000}", "expired", NextActiveCustomer(), sess, seats,
                 OrderStatus.Expired, TicketStatus.Released, meta.StartUtc.AddHours(-12));
             if (i == 0)
@@ -1129,8 +1352,9 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         {
             var sess = endedSessions[(i + 200) % endedSessions.Count];
             var meta = sessionMetaById[sess.Id.Value];
-            var seats = hallSeatsByName[meta.HallName].Take(cancelPreSizes[i]).ToList();
-            var res = await CreateOrderWithTicketsAsync(
+            if (!TryClaimSeats(sess, meta.HallName, cancelPreSizes[i], null, out var seats))
+                throw new InvalidOperationException("Insufficient seats for cancelPre order.");
+            var res = PlanOrder(
                 $"cpre-{i:000}", "cancelled_before_payment", NextActiveCustomer(), sess, seats,
                 OrderStatus.Cancelled, TicketStatus.Released, meta.StartUtc.AddHours(-10));
             if (i == 0)
@@ -1152,21 +1376,19 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                 ? cancelledSessions[isEmergency ? 15 + (i - 100) : (i - 70) % 15]
                 : endedSessions[(i + 300) % endedSessions.Count];
             var meta = sessionMetaById[sess.Id.Value];
-            var seats = hallSeatsByName[meta.HallName].Take(refundSizes[i]).ToList();
+            if (!TryClaimSeats(sess, meta.HallName, refundSizes[i], null, out var seats))
+                throw new InvalidOperationException("Insufficient seats for a historical refund.");
 
             Guid buyer = i == 0 ? customerIdsByKey["cust-refund"] : NextActiveCustomer();
-            bool useGold = i < 10 && meta.HallName != "Classic";
-            int pts = (i % 4 == 0) ? 50 : 0;
+            int pts = i is >= 70 and < 95 ? 25 : 0;
 
-            var res = await CreateOrderWithTicketsAsync(
+            var res = PlanOrder(
                 $"ref-{i:000}", "refunded", buyer, sess, seats,
                 OrderStatus.Cancelled, TicketStatus.Refunded, meta.StartUtc.AddHours(-8),
-                pointsToUse: pts, applyGold: useGold,
+                pointsToUse: pts,
                 createPaymentAttempt: true, createRefund: true, refundReason: reason,
                 markPartialUsedBeforeRefund: isEmergency);
 
-            if (i == 0)
-                demoRegistry["DEMO-10"] = new { name = "Повне повернення", account = "refund@demo.example", orderId = res.OrderId, sessionId = sess.Id.Value, expected = "Order Cancelled, Ticket Refunded, гроші й бали відновлені" };
             if (i == 70)
                 demoRegistry["DEMO-20"] = new { name = "Скасований кінотеатром сеанс із поверненнями", sessionId = sess.Id.Value, sampleOrderId = res.OrderId, expected = "Масове повернення поза клієнтським лімітом часу, 0 винагород (VAL-08)" };
         }
@@ -1188,14 +1410,20 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         {
             var sess = endedSessions[(i + 450) % endedSessions.Count];
             var meta = sessionMetaById[sess.Id.Value];
-            var seats = hallSeatsByName[meta.HallName].Take(failedSizes[i]).ToList();
-            await CreateOrderWithTicketsAsync(
+            if (!TryClaimSeats(sess, meta.HallName, failedSizes[i], null, out var seats))
+                throw new InvalidOperationException("Insufficient seats for failed order.");
+            PlanOrder(
                 $"fail-{i:000}", "failed", NextActiveCustomer(), sess, seats,
                 OrderStatus.Failed, TicketStatus.Released, meta.StartUtc.AddHours(-5),
                 createPaymentAttempt: true, paymentBehavior: MockPaymentBehavior.Decline,
                 declineReasonCode: declineCodes[i]);
         }
 
+        await PlanHistoryAsync();
+        var allIds = orderIds.Concat(historyIds).ToList();
+        existingOrders = await db.Orders.AsNoTracking().Where(o => allIds.Contains(o.Id)).Select(o => o.Id).ToHashSetAsync(ct);
+        foreach (var step in timeline.OrderBy(step => step.At))
+            await step.Execute();
         await db.SaveChangesAsync(ct);
 
         // Complete remaining DEMO-01..06 & DEMO-14 registry entries!
@@ -1205,8 +1433,22 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         demoRegistry["DEMO-04"] = new { name = "Вільні лише VIP", sessionId = sessDemo04OnlyVipLounge.Id.Value, hall = "Lounge", occupancy = "30/50", expected = "Всі 20 вільних місць мають категорію VIP" };
         demoRegistry["DEMO-05"] = new { name = "Вільні лише Standard", sessionId = sessDemo05OnlyStdComfort.Id.Value, hall = "Comfort", occupancy = "40/100", expected = "Всі 60 вільних місць мають категорію Standard" };
         demoRegistry["DEMO-06"] = new { name = "Немає двох сусідніх вільних місць", sessionId = sessDemo06NoAdjacentComfort.Id.Value, hall = "Comfort", occupancy = "50/100", expected = "Жодної сусідньої пари вільних місць в одному блоці ряду" };
+        var control = sessionMetaById[mixedControlSessionId];
+        var mixedSeats = new[] { "Standard", "Premium", "VIP", "VIP" }
+            .Select((category, index) =>
+            {
+                var seat = hallSeatsByName[control.HallName].Where(s => seatTypeNameById[s.SeatTypeId] == category)
+                    .ElementAt(index == 3 ? 1 : 0);
+                var amount = priceCalculator.CalculateTicketPrice(pricing, seat.SeatTypeId, control.StartUtc,
+                    control.Is3D ? "3D" : "2D", control.EventType, S3ReferenceCatalog.DefaultCinemaTimeZone);
+                return new { seatId = seat.Id.Value, category, price = amount.TotalPrice };
+            }).ToArray();
+        var mixedGold = mixedSeats.Max(s => s.price) - mixedSeats[0].price;
+        var mixedTotal = mixedSeats.Sum(s => s.price) - mixedGold;
+        int mixedPoints = Math.Min(customers[customerIdsByKey["cust-mixed"]].TargetBalance ?? throw new InvalidOperationException("Missing mixed target."), (int)(mixedTotal / 2));
         demoRegistry["DEMO-14"] = new
         {
+            seats = mixedSeats, goldDiscount = mixedGold, points = mixedPoints, cash = mixedTotal - mixedPoints,
             name = "Змішані категорії (контрольний сценарій S4 mixed)",
             account = "mixed@demo.example",
             sessionId = mixedControlSessionId,
@@ -1217,10 +1459,32 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         // =====================================================================
         // 8. WRITE REGISTRY (ZERO SECRETS!) & LOYALTY REPLAY FACTS JSON
         // =====================================================================
+        var protectedSessions = protectedUpcomingIds.Select(id => new EntityId<Session>(id)).ToArray();
+        var activeSeats = await db.Tickets.AsNoTracking().IgnoreQueryFilters()
+            .Where(t => protectedSessions.Contains(t.SessionId) &&
+                (t.TicketStatus == TicketStatus.Valid || t.TicketStatus == TicketStatus.Reserved || t.TicketStatus == TicketStatus.Used))
+            .Select(t => new { t.SessionId, t.SeatId }).ToListAsync(ct);
+        var activeBySession = activeSeats.ToLookup(t => t.SessionId.Value, t => t.SeatId.Value);
+        foreach (var id in protectedUpcomingIds)
+        {
+            var expected = usedSeatTracker.GetValueOrDefault(id) ?? [];
+            if (activeBySession[id].Count() != expected.Count || !expected.SetEquals(activeBySession[id]))
+                throw new InvalidOperationException($"Demo seat occupancy mismatch for session {id}.");
+        }
+        var freeComfort = hallSeatsByName["Comfort"]
+            .Where(s => !usedSeatTracker[sessDemo06NoAdjacentComfort.Id.Value].Contains(s.Id.Value))
+            .Select(s => (s.GridX, s.GridY)).ToHashSet();
+        if (freeComfort.Any(s => freeComfort.Contains((s.GridX + 1, s.GridY))))
+            throw new InvalidOperationException("Adjacent free seats remain in DEMO-06.");
+
+        var (distributions, financials) = await DemoReconciliation.VerifyAsync(db, await simulator.ListSnapshotAsync(ct),
+            orderIds, completedIds, customers, refUtc, ct);
         simulator.PublishSeedBatch();
+        historySimulator.PublishSeedBatch();
         var appliedMigrations = (await db.Database.GetAppliedMigrationsAsync(ct)).ToList();
         var registryDoc = new
         {
+            distributions, financials,
             generatedAtUtc = DateTime.UtcNow.ToString("O"),
             seed = opts.Seed,
             referenceTimeUtc = refUtc.ToString("O"),
@@ -1236,7 +1500,9 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                 role = s.Role,
                 scopedToCinema = s.ScopedToCinema
             }),
-            namedCustomers = customerSpecs.Where(c => c.IsNamed).Select(c => new
+            historySessionIds = historySessions.Select(s => s.Id.Value),
+            historyOrderIds = historyIds.Select(id => id.Value),
+            namedCustomers = customerSpecs.Where(c => controls.Contains(c.Key)).Select(c => new
             {
                 key = c.Key,
                 userId = customerIdsByKey[c.Key],
@@ -1275,6 +1541,13 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
                 eventType = s.EventType
             }).ToList(),
             cancelledSessionIds = cancelledSessions.Select(s => s.Id.Value).ToList(),
+            history = historyOrders,
+            historySessions = historySessions.Select(s => new
+            {
+                sessionId = s.Id.Value,
+                eventId = Id(opts.Seed, $"s5:comp:{sessionMetaById[s.Id.Value].Key}"),
+                completedAtUtc = s.EndTime!.Value.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ")
+            }),
             orders = exportedOrders,
             payScenarios = payRegistry
         };

@@ -82,14 +82,15 @@ public sealed class CheckoutAttempt
         Guid? quoteId = null,
         int graceMinutes = CheckoutGracePolicy.DefaultGraceMinutes,
         string policyVersion = CheckoutGracePolicy.DefaultPolicyVersion,
-        DateTime? nowUtc = null)
+        DateTime? nowUtc = null,
+        Guid? attemptId = null)
     {
         CheckoutGracePolicy.ValidateGraceMinutes(graceMinutes);
         order.StartPayment();
         var utc = nowUtc ?? DateTime.UtcNow;
         return new CheckoutAttempt
         {
-            Id = Guid.NewGuid(),
+            Id = attemptId ?? Guid.NewGuid(),
             OrderId = order.Id,
             UserId = order.UserId,
             SessionId = order.SessionId.Value,
@@ -302,13 +303,13 @@ public sealed class CheckoutAttempt
         OwnerVersion = order.RenewCheckoutOwnership();
     }
 
-    public void Close(Order order, string? failureCode = null, string? description = null, string? previewJson = null)
+    public void Close(Order order, string? failureCode = null, string? description = null, string? previewJson = null, DateTime? closedAtUtc = null)
     {
         VerifyOwner(order);
         FailureCode ??= failureCode;
         FailureDescription ??= description;
         FailurePreviewJson = previewJson;
-        ClosedAt = DateTime.UtcNow;
+        ClosedAt = closedAtUtc ?? DateTime.UtcNow;
     }
 
     private void VerifyOwner(Order order)

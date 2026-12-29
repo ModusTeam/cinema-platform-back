@@ -1,3 +1,5 @@
+using Cinema.Application.Common.Constants;
+using Cinema.Application.Orders.Commands.CancelOrder;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Common.Models.Payments;
 using Cinema.Application.Common.Settings;
@@ -25,6 +27,44 @@ namespace Cinema.OrdersTests;
 
 public class PaymentRecoveryTests
 {
+    [Fact]
+    public Task Duplicate_webhook_recovers_a_single_charge_once() => VerifyWebhookReplayAsync(false);
+
+    [Fact]
+    public Task Stale_decline_webhook_preserves_confirmed_payment() => VerifyWebhookReplayAsync(true);
+
+    private static async Task VerifyWebhookReplayAsync(bool staleDecline)
+    {
+        var start = DateTime.UtcNow.AddHours(2);
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await RecoveryFixture.CreateAsync(start, start.AddHours(2));
+        fixture.Clock.SetUtcNow(start.AddMinutes(-5));
+        await fixture.QueueNextPaymentBehaviorAsync(MockPaymentBehavior.TimeoutAfterSuccess);
+        (await fixture.CheckoutAsync()).Error.Code.Should().Be("Payment.OutcomeUnknown");
+        var charge = (await fixture.MockProvider.ListSnapshotAsync(ct)).Payments.Single();
+        var success = new NormalizedPaymentWebhookEvent("success", PaymentWebhookOperationType.Payment,
+            charge.IdempotencyKey, charge.ProviderPaymentId, PaymentProviderStatus.Succeeded,
+            charge.Amount, charge.Currency, charge.OccurredAtUtc);
+        await fixture.CreateOrchestrator().ReconcileWebhookAsync(success, ct);
+        fixture.Context.ChangeTracker.Clear();
+        (await fixture.Context.Orders.SingleAsync(ct)).Status.Should().Be(OrderStatus.Paid);
+
+        var replay = staleDecline
+            ? new NormalizedPaymentWebhookEvent("stale", PaymentWebhookOperationType.Payment,
+                charge.IdempotencyKey, charge.ProviderPaymentId, PaymentProviderStatus.Declined,
+                charge.Amount, charge.Currency, charge.OccurredAtUtc.AddSeconds(-1))
+            : success;
+        await fixture.CreateOrchestrator().ReconcileWebhookAsync(replay, ct);
+        fixture.Context.ChangeTracker.Clear();
+        var paid = await fixture.Context.Orders.SingleAsync(ct);
+        paid.Status.Should().Be(OrderStatus.Paid);
+        paid.PaymentTransactionId.Should().Be(charge.ProviderPaymentId);
+        (await fixture.Context.Tickets.SingleAsync(ct)).TicketStatus.Should().Be(TicketStatus.Valid);
+        (await fixture.Context.CheckoutAttempts.SingleAsync(ct)).PaymentState.Should().Be(CheckoutPaymentState.Succeeded);
+        (await fixture.MockProvider.ListSnapshotAsync(ct)).Payments.Should().ContainSingle();
+        await fixture.Publisher.Received(1).Publish(Arg.Any<TicketPurchasedEvent>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task SuccessThenCrash_Recovers_Single_Paid_Order_Within_Window_And_Replays_After_EndTime()
     {
@@ -569,6 +609,81 @@ public class PaymentRecoveryTests
         public void SetUtcNow(DateTime utc) => _now = new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc));
     }
 
+    public static bool NoDemoCopy => string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CINEMA_PAY06_COPY"));
+
+    [Fact(Skip = "Requires disposable S7 clone", SkipWhen = nameof(NoDemoCopy))]
+    public async Task Pay06_copy_recovers_exactly_once()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("CINEMA_PAY06_COPY"));
+        connection.Host.Should().Be("127.0.0.1");
+        connection.Database.Should().StartWith("cinema_pay06_copy_");
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(connection.ConnectionString, sql => sql.UseVector()).UseSnakeCaseNamingConvention().Options;
+        await using var db = new ApplicationDbContext(options);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var attempt = await db.CheckoutAttempts.AsNoTracking().SingleAsync(
+            a => a.PaymentKey != null && a.PaymentKey.EndsWith("-pay-06"), ct);
+        attempt.PaymentState.Should().Be(CheckoutPaymentState.Unknown);
+        var orderId = attempt.OrderId;
+        (await db.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, ct))
+            .Status.Should().Be(OrderStatus.PaymentOutcomeUnknown);
+        var clock = new MutableClock(attempt.PaymentStartedAtUtc!.Value.AddMinutes(7));
+        await using var fixture = new RecoveryFixture(clock.GetUtcNow().UtcDateTime);
+        fixture.LoadDemoState(Environment.GetEnvironmentVariable("CINEMA_PAY06_STATE")!);
+        var provider = fixture.MockProvider;
+        var charge = (await provider.ListSnapshotAsync(ct)).Payments.Single(p => p.IdempotencyKey == attempt.PaymentKey);
+        var lookup = await provider.GetPaymentStatusAsync(
+            new GetPaymentStatusRequest(attempt.Id, charge.IdempotencyKey, null, charge.Amount, charge.Currency), ct);
+        lookup.Status.Should().Be(PaymentProviderStatus.Succeeded);
+        var orchestrator = new OrderCheckoutOrchestrator(db, fixture.Loyalty, provider, fixture.Locks,
+            fixture.Gold, fixture.Publisher, NullLogger<OrderCheckoutOrchestrator>.Instance, clock, fixture.Policy);
+        var notification = new NormalizedPaymentWebhookEvent("pay06", PaymentWebhookOperationType.Payment,
+            charge.IdempotencyKey, charge.ProviderPaymentId, lookup.Status, charge.Amount, charge.Currency, charge.OccurredAtUtc);
+        await orchestrator.ReconcileWebhookAsync(notification, ct);
+        db.ChangeTracker.Clear();
+        await orchestrator.ReconcileWebhookAsync(notification, ct);
+        db.ChangeTracker.Clear();
+        (await db.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, ct)).Status.Should().Be(OrderStatus.Paid);
+        (await db.Tickets.CountAsync(t => t.OrderId == orderId && t.TicketStatus == TicketStatus.Valid, ct)).Should().Be(2);
+        (await provider.ListSnapshotAsync(ct)).Payments.Count(p => p.IdempotencyKey == attempt.PaymentKey).Should().Be(1);
+        await fixture.Publisher.Received(1).Publish(Arg.Any<TicketPurchasedEvent>(), Arg.Any<CancellationToken>());
+        await tx.RollbackAsync(ct);
+    }
+
+    [Fact(Skip = "Requires disposable S7 clone", SkipWhen = nameof(NoDemoCopy))]
+    public async Task Demo17_copy_admits_exactly_once_on_session_day()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("CINEMA_PAY06_COPY"));
+        connection.Host.Should().Be("127.0.0.1");
+        connection.Database.Should().StartWith("cinema_pay06_copy_");
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(connection.ConnectionString, sql => sql.UseVector()).UseSnakeCaseNamingConvention().Options;
+        using var registry = System.Text.Json.JsonDocument.Parse(
+            await File.ReadAllTextAsync(Environment.GetEnvironmentVariable("CINEMA_DEMO_REGISTRY")!, ct));
+        var scenario = registry.RootElement.GetProperty("demoScenarios").GetProperty("DEMO-17");
+        var controllers = registry.RootElement.GetProperty("serviceAccounts").EnumerateArray()
+            .Where(x => x.GetProperty("role").GetString() == "Controller")
+            .Select(x => x.GetProperty("userId").GetGuid()).ToArray();
+        controllers.Distinct().Should().HaveCount(2);
+        var ticketId = scenario.GetProperty("ticketId").GetGuid();
+        var clock = new MutableClock(scenario.GetProperty("scanAtUtc").GetDateTime());
+        async Task<Result<string>> Scan(Guid controller)
+        {
+            await using var db = new ApplicationDbContext(options);
+            var user = Substitute.For<ICurrentUserService>();
+            user.UserId.Returns(controller);
+            user.IsInRole(Roles.Controller).Returns(true);
+            return await new ValidateTicketCommandHandler(db, clock, user, new CinemaAccessService(db))
+                .Handle(new ValidateTicketCommand(ticketId), ct);
+        }
+        var results = await Task.WhenAll(controllers.Select(Scan));
+        results.Count(x => x.IsSuccess).Should().Be(1);
+        results.Single(x => x.IsFailure).Error.Code.Should().BeOneOf("Ticket.Used", "Ticket.Busy");
+        (await Scan(controllers[0])).Error.Code.Should().Be("Ticket.Used");
+    }
+
     private sealed class RecoveryFixture : IAsyncDisposable
     {
         private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"cinema-recovery-{Guid.NewGuid():N}");
@@ -587,7 +702,13 @@ public class PaymentRecoveryTests
         public IPublishEndpoint Publisher { get; } = Substitute.For<IPublishEndpoint>();
         public ICurrentUserService CurrentUser { get; } = Substitute.For<ICurrentUserService>();
 
-        private RecoveryFixture(DateTime start)
+        public void LoadDemoState(string source)
+        {
+            Directory.CreateDirectory(_tempDir);
+            File.Copy(source, Path.Combine(_tempDir, "state.json"));
+        }
+
+        public RecoveryFixture(DateTime start)
         {
             var options = new DbContextOptionsBuilder<ApplicationDbContext>()
                 .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;

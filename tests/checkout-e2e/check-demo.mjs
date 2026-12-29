@@ -8,6 +8,9 @@ const read = (dir, name) => JSON.parse(readFileSync(resolve(dir, name + '.json')
 const facts = read(directory, 'facts');
 const { demoScenarios: scenarios } = read(directory, 'registry');
 const orders = new Map(facts.orders.map(order => [order.orderId, order]));
+assert.equal(facts.customers.filter(c=>c.isControl).length,10);
+assert.ok(facts.history.length>0);
+assert.ok(facts.history.every(o=>Date.parse(o.sessionEndUtc)<Date.parse(facts.orders[0].bookingTimeUtc)));
 const customers = new Map(facts.customers.map(user => [user.userId, user.key]));
 const issues = [];
 function check(ok, message) {
@@ -55,6 +58,76 @@ for (const event of facts.customerEvents ?? []) {
 }
 assert.equal(expectedEvents.size, 0, 'Missing Platform customer events');
 
+const registry = read(directory, 'registry');
+const report = registry.distributions;
+assert.ok(report, 'Missing persisted S7 distribution report');
+assert.deepEqual(report.sizes, {1:550,2:900,3:250,4:200,5:80,10:20});
+assert.deepEqual(report.tickets, {Used:1250,Valid:1450,Reserved:65,Released:1465,Refunded:270});
+assert.equal(report.classes.reduce((n,c)=>n+c.actual,0),4500);
+assert.equal(report.completedByTargetTier.reduce((n,c)=>n+c.actual,0),650);
+for (const row of [...report.classes, ...report.completedByTargetTier])
+  assert.equal(row.actual, row.target, row.name);
+assert.ok(scenarios['DEMO-17'].ticketId);
+const temporary = facts.orders.filter(o => o.sessionId === scenarios['DEMO-07'].sessionId);
+assert.equal(temporary.filter(o => o.category === 'paid_future').reduce((n,o)=>n+o.ticketCount,0),45);
+assert.equal(temporary.filter(o => o.category === 'pending').reduce((n,o)=>n+o.ticketCount,0),5);
+assert.equal(scenarios['DEMO-07'].sessionStatus,'OpenForSales');
+const mixed = scenarios['DEMO-14'];
+assert.equal(new Set(mixed.seats.map(s=>s.seatId)).size,4);
+assert.deepEqual(mixed.seats.map(s=>s.price),[320,400,490,490]);
+assert.equal(mixed.cash,930);
+assert.equal(mixed.goldDiscount,170);
+assert.equal(mixed.points,600);
+assert.ok(facts.orders.every(o => o.sessionId !== mixed.sessionId));
+assert.ok(facts.orders.every((o,i) => !i || o.bookingTimeUtc >= facts.orders[i-1].bookingTimeUtc));
+assert.equal(new Set(facts.orders.filter(o=>o.refunded).flatMap(o=>o.seatIds.map(id=>o.sessionId+id))).size,270);
+const goldMonths = new Set();
+for (const order of facts.orders.filter(o=>o.goldApplied)) {
+  const month = order.userId + order.bookingTimeUtc.slice(0,7);
+  const customer = facts.customers.find(c => c.userId === order.userId);
+  assert.ok(customer && (!customer.isControl || customer.targetTier === 'GOLD'), order.key);
+  assert.ok(!goldMonths.has(month),order.key + ' repeated GOLD');
+  goldMonths.add(month);
+}
+const registration = new Map(facts.customers.map(c => [c.userId,Date.parse(c.registeredAtUtc)]));
+for (const order of facts.orders) {
+  assert.ok(Date.parse(order.bookingTimeUtc) >= registration.get(order.userId), order.key + ' before registration');
+  assert.ok(Date.parse(order.bookingTimeUtc) <= Date.parse(facts.referenceTimeUtc), order.key + ' after snapshot');
+}
+assert.equal(registry.payScenarios.length,10);
+assert.equal(new Set(registry.payScenarios.map(p => p.attemptId)).size,10);
+assert.equal(registry.financials.attempts,1430);
+assert.equal(registry.financials.confirmed,1320);
+assert.equal(registry.financials.declined,100);
+assert.equal(registry.financials.open,10);
+assert.equal(registry.financials.refunds,120);
+assert.equal(registry.financials.providerOnlySuccess,1);
+assert.equal(registry.financials.providerOnlyDecline,1);
+assert.equal(registry.financials.unavailable,1);
+const mock = read(directory, 'state');
+const byAttempt = new Map(Object.values(mock.payments).map(p=>[p.attemptId,p]));
+for (const order of facts.orders.filter(o=>o.attemptId)) {
+  const payment = byAttempt.get(order.attemptId);
+  if (order.key === 'pay-08') { assert.equal(payment,undefined); continue; }
+  assert.equal(Date.parse(payment.occurredAtUtc), Date.parse(order.bookingTimeUtc)+60000, order.key);
+}
+for (const refund of Object.values(mock.refunds)) {
+  assert.ok(Date.parse(refund.occurredAtUtc) <= Date.parse(facts.referenceTimeUtc));
+}
+const demoRefund = orders.get(scenarios['DEMO-10'].orderId);
+assert.ok(demoRefund.refunded && demoRefund.pointsUsed > 0 && demoRefund.refundKey, 'DEMO-10 must restore points');
+assert.equal(customers.get(demoRefund.userId), 'cust-refund');
+const debits = facts.orders.filter(o => o.pointsUsed > 0);
+assert.ok(debits.length > 0);
+for (const order of debits) {
+  assert.ok(order.debitKey, order.key + ' missing debit key');
+  if (order.refunded) assert.ok(order.refundKey && order.refundOperationId && order.refundAtUtc);
+}
+for (const order of facts.orders.filter(o => o.goldApplied)) {
+  const past = [...facts.history,...facts.orders].filter(p => p.userId === order.userId && p.category === 'paid_completed' && p.sessionEndUtc < order.bookingTimeUtc);
+  assert.ok(new Set(past.map(p => p.sessionId)).size >= 24 || past.reduce((n,p) => n+p.cashPaid,0) >= 7200,
+    order.key + ' has no GOLD history');
+}
 if (baseline) {
   assert.deepEqual(facts, read(baseline, 'facts'));
   assert.deepEqual(scenarios, read(baseline, 'registry').demoScenarios);

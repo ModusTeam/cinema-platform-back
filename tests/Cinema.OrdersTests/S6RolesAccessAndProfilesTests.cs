@@ -1,3 +1,4 @@
+using Cinema.Application.Account.Queries.GetLoyaltyTransactions;
 using Cinema.Application.Account.Queries.GetLoyaltyProfile;
 using Cinema.Application.Account.Queries.GetProfile;
 using Cinema.Application.AdminLoyalty.Commands;
@@ -169,6 +170,40 @@ public class S6RolesAccessAndProfilesTests
 
         await userManager.DidNotReceiveWithAnyArgs().FindByEmailAsync(default!);
         (await context.Movies.CountAsync(Ct)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task History_resolves_only_owned_movie_titles_and_preserves_expiry()
+    {
+        await using var db = NewContext();
+        var movie = Movie.CreateManual("Фільм", "Опис", 100, 2026, MovieStatus.Active);
+        var start = DateTime.UtcNow.AddDays(1);
+        var hall = Hall.Create(EntityId<Hall>.New(), "Grand");
+        db.Halls.Add(hall);
+        var session = Session.Create(EntityId<Session>.New(), start, start.AddHours(2), movie.Id,
+            hall.Id, EntityId<Pricing>.New(), true);
+        var user = Guid.NewGuid();
+        var own = Order.New(EntityId<Order>.New(), 200m, user, session.Id);
+        var other = Order.New(EntityId<Order>.New(), 200m, Guid.NewGuid(), session.Id);
+        db.Movies.Add(movie);
+        db.Sessions.Add(session);
+        db.Orders.AddRange(own, other);
+        await db.SaveChangesAsync(Ct);
+        var current = Substitute.For<ICurrentUserService>();
+        current.UserId.Returns(user);
+        var service = Substitute.For<ILoyaltyService>();
+        const string expiry = "2027-12-01T12:00:00Z";
+        var row = new LoyaltyTransactionDto("1", "EARN_TICKET", 6, 6, own.Id.Value.ToString(),
+            "За квитки", "2026-12-01T12:00:00Z", expiry);
+        service.GetUserTransactionHistoryAsync(user, 20, 0, Ct).Returns(new LoyaltyTransactionHistoryDto(
+            [row, row with { Id = "2", OrderId = other.Id.Value.ToString() }], 2));
+        var result = await new GetLoyaltyTransactionsQueryHandler(service, current, db)
+            .Handle(new GetLoyaltyTransactionsQuery(), Ct);
+        var items = result.Value.Transactions.ToArray();
+        items[0].MovieTitle.Should().Be(movie.Title);
+        items[0].ExpiresAt.Should().Be(expiry);
+        items[1].MovieTitle.Should().BeNull();
+        items[1].OrderId.Should().BeNull();
     }
 
     private static ApplicationDbContext NewContext() => new S6Context(

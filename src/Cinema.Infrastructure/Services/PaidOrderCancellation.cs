@@ -20,9 +20,13 @@ namespace Cinema.Infrastructure.Services;
 // Each database phase owns a real DI scope, including its context, interceptor,
 // publisher and outbox. No failed context or deferred notifications are reused.
 public sealed class PaidOrderCancellation(
-    IServiceScopeFactory scopes, IPaymentProviderAdapter payment, ILoyaltyService loyalty) : IPaidOrderCancellation
+    IServiceScopeFactory scopes,
+    IPaymentProviderAdapter payment,
+    ILoyaltyService loyalty,
+    Cinema.Application.Common.Settings.CheckoutPolicyOptions? policyOptions = null) : IPaidOrderCancellation
 {
     private const string Reconciliation = "Payment.RefundReconciliationRequired";
+    private int OrdinaryCutoffMinutes => policyOptions?.EffectiveOrdinaryRefundCutoffMinutes ?? 10;
 
     public Task<Result> CancelAsync(Guid orderId, Guid? actorId, bool isAdmin, CancellationToken ct)
         => CancelInternalAsync(orderId, actorId, isAdmin, allowUsedTickets: false, ct);
@@ -191,8 +195,8 @@ public sealed class PaidOrderCancellation(
             if (allowUsedTickets && session.Status is not (SessionStatus.Cancelled or SessionStatus.Interrupted))
                 return Reject("Order.InvalidState", "Incident refund for Used tickets requires a Cancelled or Interrupted session.");
             DateTime now = await Now(db, ct);
-            if (!admin && session.StartTime <= now.AddMinutes(10))
-                return Reject("Order.TooLate", "Cancellation is only allowed up to 10 minutes before the session starts.");
+            if (!admin && session.StartTime <= now.AddMinutes(OrdinaryCutoffMinutes))
+                return Reject("Order.TooLate", $"Cancellation is only allowed more than {OrdinaryCutoffMinutes} minutes before the session starts.");
             if (order.PaidAmount > 0 && order.PaidCurrency is null)
                 return Reject("Order.CurrencyReconciliationRequired", "Original charge currency requires authoritative reconciliation.");
             string snapshot = JsonSerializer.Serialize(new

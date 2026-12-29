@@ -739,7 +739,7 @@ public class OrderCheckoutOrchestrator(
                 }
                 else if (requestedLoyaltyPoints.HasValue)
                 {
-                    var minPoints = _policy.MinimumLoyaltyPointsToRedeem;
+                    var minPoints = _policy.EffectiveMinimumLoyaltyPoints;
                     if (requestedLoyaltyPoints.Value < minPoints || requestedLoyaltyPoints.Value > maxPoints)
                     {
                         var reason = $"Selected points ({requestedLoyaltyPoints.Value}) must be between {minPoints} and {maxPoints}.";
