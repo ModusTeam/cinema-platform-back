@@ -2,6 +2,8 @@ namespace Cinema.Infrastructure.Options;
 
 public class SmtpSettings
 {
+    public int MailpitApiPort { get; set; } = 8025;
+
     public bool RequiresTls(string environmentName) =>
         !(environmentName == "Testing" && Port == 1025 &&
           Host is "mailpit" or "127.0.0.1" &&

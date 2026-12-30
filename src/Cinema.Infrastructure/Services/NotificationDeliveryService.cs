@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Mail;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Cinema.Application.Common.Contracts;
 using Cinema.Application.Common.Interfaces;
@@ -15,6 +16,11 @@ namespace Cinema.Infrastructure.Services;
 public sealed class SmtpNotificationEmailSender(IOptions<SmtpSettings> options, string environmentName) : INotificationEmailSender
 {
     private readonly SmtpSettings _settings = options.Value;
+    private static readonly HttpClient Mailpit = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false
+    });
 
     public async Task SendAsync(string to, string subject, string body, CancellationToken ct = default)
     {
@@ -23,9 +29,24 @@ public sealed class SmtpNotificationEmailSender(IOptions<SmtpSettings> options, 
         if (string.IsNullOrWhiteSpace(_settings.Host) || string.IsNullOrWhiteSpace(_settings.SenderEmail))
             throw new InvalidOperationException("SMTP host or sender email is not configured.");
 
+        if (!_settings.RequiresTls(environmentName))
+        {
+            // The test sink accepts structured messages directly, without SMTP credentials.
+            var endpoint = new UriBuilder(Uri.UriSchemeHttp, _settings.Host, _settings.MailpitApiPort, "api/v1/send");
+            using var response = await Mailpit.PostAsJsonAsync(endpoint.Uri, new
+            {
+                From = new { Email = _settings.SenderEmail, Name = "Cinema Platform" },
+                To = new[] { new { Email = to } },
+                Subject = subject,
+                Text = body
+            }, ct);
+            response.EnsureSuccessStatusCode();
+            return;
+        }
+
         using var client = new SmtpClient(_settings.Host, _settings.Port)
         {
-            EnableSsl = _settings.RequiresTls(environmentName)
+            EnableSsl = true
         };
         if (!string.IsNullOrWhiteSpace(_settings.Username))
         {

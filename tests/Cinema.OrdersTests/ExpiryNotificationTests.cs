@@ -57,7 +57,8 @@ public class ExpiryNotificationTests
         var sender = new SmtpNotificationEmailSender(Microsoft.Extensions.Options.Options.Create(
             new Cinema.Infrastructure.Options.SmtpSettings
             {
-                Host = "127.0.0.1", Port = 1025, SenderEmail = "cinema@demo.example"
+                Host = "127.0.0.1", Port = 1025, SenderEmail = "cinema@demo.example",
+                MailpitApiPort = int.Parse(Environment.GetEnvironmentVariable("CINEMA_MAILPIT_API_PORT") ?? "8025")
             }), "Testing");
         var service = new NotificationDeliveryService(context, sender, loyalty,
             NullLogger<NotificationDeliveryService>.Instance, clock);
