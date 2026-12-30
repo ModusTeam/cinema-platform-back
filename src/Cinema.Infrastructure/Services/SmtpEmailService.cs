@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 
 namespace Cinema.Infrastructure.Services;
 
-public class SmtpEmailService(IOptions<SmtpSettings> options, ILogger<SmtpEmailService> logger) : IEmailService
+public class SmtpEmailService(IOptions<SmtpSettings> options, ILogger<SmtpEmailService> logger, Microsoft.Extensions.Hosting.IHostEnvironment environment) : IEmailService
 {
     private readonly SmtpSettings _settings = options.Value;
 
@@ -27,13 +27,19 @@ public class SmtpEmailService(IOptions<SmtpSettings> options, ILogger<SmtpEmailS
 
         try
         {
+            if (!_settings.RequiresTls(environment.EnvironmentName))
+            {
+                await MailpitDelivery.SendAsync(_settings, to, subject, body, true, attachment, attachmentName, CancellationToken.None);
+                return;
+            }
+
             using var client = new SmtpClient(_settings.Host, _settings.Port)
             {
                 Credentials = new NetworkCredential(_settings.Username, _settings.Password),
                 EnableSsl = true
             };
 
-            var mailMessage = new MailMessage
+            using var mailMessage = new MailMessage
             {
                 From = new MailAddress(_settings.SenderEmail, "Cinema Platform"),
                 Subject = subject,
