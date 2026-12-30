@@ -751,7 +751,8 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
             await ArchiveAsync("silver", Ago(94), 3600, 3610, true);
             await ArchiveAsync("silver", Ago(84), 3550, 3560, true);
             await ArchiveAsync("birthday", Ago(72), 4000, 4030);
-            await ArchiveAsync("debt", Ago(61), 1780, 1800, true, reverse: true);
+            // At 1,800 UAH the BRONZE premiere earns 81, breaking the 80 − 50 reversal.
+            await ArchiveAsync("debt", Ago(61), 1780, 1799, true, reverse: true);
             foreach (var buyer in new[] { "gold", "gold-used", "mixed" })
             {
                 await ArchiveAsync(buyer, Ago(200), 3600, 3620);

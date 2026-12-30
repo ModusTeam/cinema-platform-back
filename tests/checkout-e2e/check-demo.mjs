@@ -10,6 +10,10 @@ const { demoScenarios: scenarios } = read(directory, 'registry');
 const orders = new Map(facts.orders.map(order => [order.orderId, order]));
 assert.equal(facts.customers.filter(c=>c.isControl).length,10);
 assert.ok(facts.history.length>0);
+const debtOrigins = facts.history.filter(o => o.key.startsWith('history-debt-') && o.refunded);
+assert.equal(debtOrigins.length, 1);
+assert.equal(Math.floor(debtOrigins[0].cashPaid * 45 / 1000), 80,
+  'The refunded BRONZE premiere must earn 80 before spending 50');
 assert.ok(facts.history.every(o=>Date.parse(o.sessionEndUtc)<Date.parse(facts.orders[0].bookingTimeUtc)));
 const customers = new Map(facts.customers.map(user => [user.userId, user.key]));
 const issues = [];
