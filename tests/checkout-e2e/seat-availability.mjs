@@ -90,9 +90,23 @@ try {
   await state(paidOrder, 1, 0); // Paid / Valid
   const paid = await availability(seatId, false);
 
-  await state(uncertain.orderId, 5, 3); // PaymentOutcomeUnknown / Reserved
-  const uncertainSeat = await pool.query('SELECT seat_id FROM tickets WHERE order_id=$1', [uncertain.orderId]);
-  const unknown = await availability(uncertainSeat.rows[0].seat_id, false);
+  // The checkout probe holds the confirmation fault through its Unknown assertions.
+  // After restart the recovery worker may already have committed the original payment.
+  assert.deepEqual(uncertain.state, [{status: 5, ticket_status: 3}]);
+  const current = await pool.query(`SELECT o.status, t.ticket_status, t.seat_id,
+    (SELECT count(*) FROM checkout_attempts a WHERE a.order_id=o.id AND a.payment_state=2
+      AND a.provider_payment_id IS NOT NULL AND a.amount_to_pay=o.paid_amount)::int AS confirmed
+    FROM orders o JOIN tickets t ON t.order_id=o.id WHERE o.id=$1 AND o.session_id=$2`, [uncertain.orderId, sessionId]);
+  assert.equal(current.rowCount, 1);
+  const observed = current.rows[0];
+  if (observed.status === 5) assert.equal(observed.ticket_status, 3);
+  else {
+    assert.equal(observed.status, 1);
+    assert.equal(observed.ticket_status, 0);
+    assert.equal(observed.confirmed, 1);
+  }
+  const unknown = await availability(observed.seat_id, false);
+  unknown.orderStatus = observed.status;
   evidence.push({ scenario: 'anonymous-seat-transitions', seatUrl, before, reserved, released, paid, unknown, releasedOrder, paidOrder });
   writeFileSync(evidenceFile, JSON.stringify(evidence, null, 2));
   console.log('PASS anonymous same-URL seat transitions: available -> reserved -> released; paid and unknown remain unavailable; PostgreSQL states and resale rejection match');
