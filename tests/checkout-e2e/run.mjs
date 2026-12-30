@@ -138,8 +138,14 @@ try {
   testEnv.E2E_MONOLITH_URL = `http://${endpoint('monolith-api', 8080)}`;
   testEnv.E2E_LOYALTY_URL = `http://${endpoint('loyalty-service', 3000)}`;
   run('node', [resolve('tests/checkout-e2e/seat-availability.mjs')], testEnv);
-  if (customerFactsRequested)
+  if (customerFactsRequested) {
+    // The customer-facts compatibility probe asserts a legacy 100-point calendar grant.
+    run('docker', [...compose, 'up', '-d', '--no-deps', '--force-recreate', '--wait',
+      'loyalty-service', 'monolith-api'], { ...env, E2E_TARGET_ECONOMY: 'false' });
+    testEnv.E2E_MONOLITH_URL = `http://${endpoint('monolith-api', 8080)}`;
+    testEnv.E2E_LOYALTY_URL = `http://${endpoint('loyalty-service', 3000)}`;
     run('node', [resolve('tests/checkout-e2e/customer-facts-probe.mjs')], testEnv);
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   const logs = spawnSync(

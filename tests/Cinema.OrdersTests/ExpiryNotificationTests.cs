@@ -169,6 +169,32 @@ public class ExpiryNotificationTests
     }
 
     [Fact]
+    public async Task ExpiryDelivery_At_Exact_Deadline_Skips_Before_Contacting_Loyalty_Or_Smtp()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var context = CreateContext();
+        var deadline = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+        var clock = new MutableClock(deadline.AddSeconds(-1));
+        var sender = Substitute.For<INotificationEmailSender>();
+        var loyalty = Substitute.For<ILoyaltyService>();
+        var service = new NotificationDeliveryService(
+            context, sender, loyalty, NullLogger<NotificationDeliveryService>.Instance, clock);
+        var id = Guid.NewGuid();
+        var payload = new PointsExpiringPayload(Guid.NewGuid(), 40, deadline, id, "30d");
+        await service.EnqueueAsync(id, "email", "loyalty.points_expiring", payload.UserId,
+            JsonSerializer.Serialize(payload), ct);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await service.ProcessDueDeliveriesAsync(ct);
+
+        var delivery = await context.NotificationDeliveries.SingleAsync(ct);
+        delivery.Status.Should().Be(NotificationDeliveryStatus.SkippedStale);
+        delivery.LastError.Should().Be("Points expiry deadline already passed.");
+        await loyalty.DidNotReceiveWithAnyArgs().GetUserLoyaltyProfileAsync(default, ct);
+        await sender.DidNotReceiveWithAnyArgs().SendAsync(default!, default!, default!, ct);
+    }
+
+    [Fact]
     public void NotificationDelivery_Fences_Stale_Worker_After_Lease_Takeover()
     {
         var now = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);

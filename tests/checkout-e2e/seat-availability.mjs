@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -26,7 +26,7 @@ const seatId = fixture.order.seat_id;
 const jwt = JSON.parse(required('E2E_TEST_JWT_SETTINGS'));
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({
-  sub: userId, iss: jwt.issuer, aud: jwt.audience, exp: Math.floor(Date.now() / 1000) + 300,
+  sub: userId, role: 'User', iss: jwt.issuer, aud: jwt.audience, exp: Math.floor(Date.now() / 1000) + 300,
 });
 const token = unsigned + '.' + createHmac('sha256', jwt.secret).update(unsigned).digest('base64url');
 const pool = new Pool({ connectionString: databaseUrl.toString() });
@@ -47,7 +47,7 @@ async function availability(id, available) {
 }
 async function post(path, body) {
   return fetch(api + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'Idempotency-Key': randomUUID() },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
   });
 }
