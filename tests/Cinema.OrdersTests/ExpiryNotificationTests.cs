@@ -18,6 +18,23 @@ namespace Cinema.OrdersTests;
 
 public class ExpiryNotificationTests
 {
+    [Theory]
+    [InlineData("Production", "mailpit", 1025, "", true)]
+    [InlineData("Testing", "smtp.example", 1025, "", true)]
+    [InlineData("Testing", "mailpit", 587, "", true)]
+    [InlineData("Testing", "mailpit", 1025, "user", true)]
+    [InlineData("Testing", "mailpit", 1025, "", false)]
+    [InlineData("Testing", "127.0.0.1", 1025, "", false)]
+    public void Only_isolated_Mailpit_without_credentials_can_use_plaintext(
+        string environment, string host, int port, string username, bool requireTls)
+    {
+        var settings = new Cinema.Infrastructure.Options.SmtpSettings
+        {
+            Host = host, Port = port, Username = username
+        };
+        settings.RequiresTls(environment).Should().Be(requireTls);
+    }
+
     [Fact]
     public async Task Mailpit_receives_only_the_next_expiring_amount_and_skips_spent_points()
     {
@@ -41,7 +58,7 @@ public class ExpiryNotificationTests
             new Cinema.Infrastructure.Options.SmtpSettings
             {
                 Host = "127.0.0.1", Port = 1025, SenderEmail = "cinema@demo.example"
-            }));
+            }), "Testing");
         var service = new NotificationDeliveryService(context, sender, loyalty,
             NullLogger<NotificationDeliveryService>.Instance, clock);
         var consumer = new PointsExpiringConsumer(service, NullLogger<PointsExpiringConsumer>.Instance);

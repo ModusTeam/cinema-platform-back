@@ -1,3 +1,4 @@
+import { toolPath } from './tool-path.mjs';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -26,7 +27,7 @@ function escapeHtml(value) {
 
 function gitSha(repoPath) {
   try {
-    const res = spawnSync('git', ['-C', repoPath, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' });
+    const res = spawnSync(toolPath('git', process.env.GIT_EXECUTABLE), ['-C', repoPath, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' });
     return res.status === 0 ? res.stdout.trim() : 'unknown';
   } catch {
     return 'unknown';
@@ -838,7 +839,7 @@ export async function runS15Validation(opts) {
       birthdayGrants: bdayStats.c,
       goldCompPoints: goldCompStats.pts,
       totalBalanceSum: balanceChecks.reduce((s, r) => s + r.balance, 0),
-      customerUuidChecksum: [...pCustIds].sort().join(','),
+      customerUuidChecksum: [...pCustIds].sort((left, right) => left.localeCompare(right, 'en')).join(','),
     };
 
     if (opts.compareSnapshotPath && existsSync(opts.compareSnapshotPath)) {

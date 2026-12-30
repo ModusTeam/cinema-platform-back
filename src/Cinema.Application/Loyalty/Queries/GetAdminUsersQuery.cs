@@ -18,6 +18,38 @@ namespace Cinema.Application.AdminLoyalty.Queries
             _context = context;
         }
 
+        private async Task<List<Guid>> FindUserIdsAsync(string emailSearch, CancellationToken ct)
+        {
+            var searchLower = emailSearch.ToLower();
+            var filteredUserIds = new List<Guid>();
+            Guid? lastUserId = null;
+
+            // Read matching user IDs in bounded SQL chunks ordered by stable key.
+            while (true)
+            {
+                var query = _context.Users.AsNoTracking()
+                    .Where(u => (u.Email != null && u.Email.ToLower().Contains(searchLower))
+                             || (u.UserName != null && u.UserName.ToLower().Contains(searchLower)));
+                if (lastUserId.HasValue)
+                {
+                    var cursor = lastUserId.Value;
+                    query = query.Where(u => u.Id.CompareTo(cursor) > 0);
+                }
+
+                var chunk = await query
+                    .OrderBy(u => u.Id)
+                    .Take(UserIdChunkSize)
+                    .Select(u => u.Id)
+                    .ToListAsync(ct);
+
+                if (chunk.Count == 0) break;
+                filteredUserIds.AddRange(chunk);
+                lastUserId = chunk[^1];
+                if (chunk.Count < UserIdChunkSize) break;
+            }
+            return filteredUserIds;
+        }
+
         public async Task<AdminUsersListDto> Handle(GetAdminUsersQuery request, CancellationToken ct)
         {
             int limit = request.Limit <= 0 ? 50 : Math.Min(request.Limit, 100);
@@ -27,34 +59,7 @@ namespace Cinema.Application.AdminLoyalty.Queries
 
             if (!string.IsNullOrWhiteSpace(request.EmailSearch))
             {
-                var searchLower = request.EmailSearch.ToLower();
-                filteredUserIds = [];
-                Guid? lastUserId = null;
-
-                // Read matching user IDs in bounded SQL chunks ordered by stable key.
-                while (true)
-                {
-                    var query = _context.Users.AsNoTracking()
-                        .Where(u => (u.Email != null && u.Email.ToLower().Contains(searchLower))
-                                 || (u.UserName != null && u.UserName.ToLower().Contains(searchLower)));
-                    if (lastUserId.HasValue)
-                    {
-                        var cursor = lastUserId.Value;
-                        query = query.Where(u => u.Id.CompareTo(cursor) > 0);
-                    }
-
-                    var chunk = await query
-                        .OrderBy(u => u.Id)
-                        .Take(UserIdChunkSize)
-                        .Select(u => u.Id)
-                        .ToListAsync(ct);
-
-                    if (chunk.Count == 0) break;
-                    filteredUserIds.AddRange(chunk);
-                    lastUserId = chunk[^1];
-                    if (chunk.Count < UserIdChunkSize) break;
-                }
-
+                filteredUserIds = await FindUserIdsAsync(request.EmailSearch, ct);
                 if (filteredUserIds.Count == 0)
                 {
                     return new AdminUsersListDto(new List<AdminUserProfileDto>(), 0);

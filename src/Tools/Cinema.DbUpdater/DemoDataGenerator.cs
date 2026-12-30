@@ -158,7 +158,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         foreach (var spec in S3ReferenceCatalog.BaselineHalls)
         {
             var hid = new EntityId<Hall>(Id(opts.Seed, $"s3:hall:{spec.Name}"));
-            var hall = await db.Halls.Include(h => h.Seats).Include(h => h.Technologies)
+            var hall = await db.Halls.AsSplitQuery().Include(h => h.Seats).Include(h => h.Technologies)
                 .FirstOrDefaultAsync(h => h.Id == hid, ct);
             if (hall is null)
             {
@@ -216,7 +216,7 @@ internal sealed class DemoDataGenerator(ApplicationDbContext db, ILogger logger)
         foreach (var mSpec in S1CatalogSpec.AllMovies)
         {
             var mid = new EntityId<Movie>(Id(opts.Seed, $"s1:movie:{mSpec.Key}"));
-            var movie = await db.Movies.Include(m => m.MovieGenres).Include(m => m.MovieCountries)
+            var movie = await db.Movies.AsSplitQuery().Include(m => m.MovieGenres).Include(m => m.MovieCountries)
                 .FirstOrDefaultAsync(m => m.Id == mid, ct);
             if (movie is null)
             {

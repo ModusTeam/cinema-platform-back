@@ -22,7 +22,12 @@ jobs:
       CINEMA_TEST_REDIS_CONNECTION: localhost:6379
       CINEMA_TEST_RABBITMQ_USERNAME: cinema_test
       CINEMA_TEST_RABBITMQ_PASSWORD: cinema_test_password
+      CINEMA_TEST_MAILPIT: loopback
     services:
+      mailpit:
+        image: axllent/mailpit:v1.27.8@sha256:6abc8e633df15eaf785cfcf38bae48e66f64beecdc03121e249d0f9ec15f0707
+        ports:
+          - 1025:1025
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -101,6 +106,11 @@ jobs:
 
       - name: Build
         run: dotnet build Cinema.sln --configuration Release --no-incremental
+
+      - name: Prepare isolated payment and admission scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash tests/checkout-e2e/prepare-ci.sh
 
       - name: Test with coverage
         run: >-

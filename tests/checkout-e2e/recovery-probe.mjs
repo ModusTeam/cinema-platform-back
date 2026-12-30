@@ -1,3 +1,4 @@
+import { toolPath } from './tool-path.mjs';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +24,7 @@ const checks = {
   'REC-15': 'Pending_Cancellation_Production_Retry_Lost_Claim_Does_Not_Release_Checkout',
 };
 function dotnet(args) {
-  const run = spawnSync('dotnet', args, { cwd: root, encoding: 'utf8', timeout: 300000 });
+  const run = spawnSync(toolPath('dotnet', process.env.DOTNET_HOST_PATH), args, { cwd: root, encoding: 'utf8', timeout: 300000 });
   if (run.error) throw run.error;
   if (run.status !== 0) {
     process.stderr.write(run.stdout + run.stderr);

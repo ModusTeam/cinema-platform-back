@@ -6,7 +6,7 @@ namespace Cinema.Catalog.Domain.Entities;
 
 public class Country
 {
-    private static readonly Regex IsoAlpha2 = new("^[A-Z]{2}$", RegexOptions.Compiled);
+    private static readonly Regex IsoAlpha2 = new("^[A-Z]{2}$", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     public EntityId<Country> Id { get; private set; }
     public string Code { get; private set; } = null!;

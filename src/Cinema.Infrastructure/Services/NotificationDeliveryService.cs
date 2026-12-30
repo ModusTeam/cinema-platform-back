@@ -12,7 +12,7 @@ using Npgsql;
 
 namespace Cinema.Infrastructure.Services;
 
-public sealed class SmtpNotificationEmailSender(IOptions<SmtpSettings> options) : INotificationEmailSender
+public sealed class SmtpNotificationEmailSender(IOptions<SmtpSettings> options, string environmentName) : INotificationEmailSender
 {
     private readonly SmtpSettings _settings = options.Value;
 
@@ -25,7 +25,7 @@ public sealed class SmtpNotificationEmailSender(IOptions<SmtpSettings> options) 
 
         using var client = new SmtpClient(_settings.Host, _settings.Port)
         {
-            EnableSsl = _settings.Port != 1025
+            EnableSsl = _settings.RequiresTls(environmentName)
         };
         if (!string.IsNullOrWhiteSpace(_settings.Username))
         {

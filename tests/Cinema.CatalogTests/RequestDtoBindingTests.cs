@@ -136,6 +136,8 @@ public class RequestDtoBindingTests
         builder.Logging.ClearProviders();
         builder.Services.AddControllers().AddApplicationPart(typeof(OrdersController).Assembly);
         builder.Services.AddAuthorization();
+        builder.Services.AddSingleton(new Cinema.Application.Common.Settings.CheckoutPolicyOptions());
+        builder.Services.AddScoped<Cinema.Api.Filters.ClientConfirmationFilter>();
         builder.Services.AddProblemDetails();
         builder.Services.AddExceptionHandler<ValidationExceptionHandler>();
         builder.Services.AddMediatR(configuration => configuration.RegisterServicesFromAssemblyContaining<ModifyUserPointsCommand>());

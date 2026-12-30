@@ -2,6 +2,11 @@ namespace Cinema.Infrastructure.Options;
 
 public class SmtpSettings
 {
+    public bool RequiresTls(string environmentName) =>
+        !(environmentName == "Testing" && Port == 1025 &&
+          Host is "mailpit" or "127.0.0.1" &&
+          string.IsNullOrEmpty(Username) && string.IsNullOrEmpty(Password));
+
     public const string SectionName = "SmtpSettings";
     public string Host { get; set; } = string.Empty;
     public int Port { get; set; } = 587;

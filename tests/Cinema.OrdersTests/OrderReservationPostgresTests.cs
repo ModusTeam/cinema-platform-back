@@ -1327,6 +1327,8 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
         TypeAdapterConfig original = new();
         new TicketMappingConfig().Register(original);
         original.NewConfig<Order, OrderDto>()
+            .Map(dest => dest.SessionId, src => src.SessionId.Value)
+            .Ignore(dest => dest.SeatIds)
             .Map(dest => dest.Id, src => src.Id.Value)
             .Map(dest => dest.TotalAmount, src => src.TotalAmount)
             .Map(dest => dest.CreatedAt, src => src.BookingDate)
@@ -1344,6 +1346,7 @@ public class OrderReservationPostgresTests(PostgresSchemaTemplate template) : IC
             dto.Tickets = await baselineContext.Tickets.AsNoTracking()
                 .Where(ticket => ticket.OrderId == new EntityId<Order>(dto.Id))
                 .ProjectToType<TicketDto>(original).ToListAsync(TestContext.Current.CancellationToken);
+        baseline.Single(order => order.Id == first.Id.Value).SeatIds = [database.Seat.Id.Value, secondSeat.Id.Value];
         HistoryCommandCounter counter = new();
         await using ApplicationDbContext queryContext = database.NewContext(interceptor: counter);
         ICurrentUserService currentUser = Substitute.For<ICurrentUserService>();

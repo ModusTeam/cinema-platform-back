@@ -32,7 +32,7 @@ public static class ConfigureInfrastructureServices
             .AddTransient<ITicketGenerator, QuestPdfTicketGenerator>()
             .AddPersistence(configuration)
             .AddAuthenticationAndIdentity(configuration)
-            .AddMessaging(configuration)
+            .AddMessaging(configuration, environmentName)
             .AddBackgroundJobs(configuration)
             .AddExternalServices(configuration)
             .AddDomainServices(configuration, environmentName);
@@ -140,11 +140,13 @@ public static class ConfigureInfrastructureServices
         return services;
     }
 
-    private static IServiceCollection AddMessaging(this IServiceCollection services, IConfiguration configuration)
+    private static IServiceCollection AddMessaging(this IServiceCollection services, IConfiguration configuration, string environmentName)
     {
         services.Configure<SmtpSettings>(configuration.GetSection(SmtpSettings.SectionName));
         services.AddTransient<IEmailService, SmtpEmailService>();
-        services.AddTransient<Cinema.Application.Common.Notifications.INotificationEmailSender, SmtpNotificationEmailSender>();
+        services.AddTransient<Cinema.Application.Common.Notifications.INotificationEmailSender>(provider =>
+            new SmtpNotificationEmailSender(
+                provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SmtpSettings>>(), environmentName));
         services.AddScoped<Cinema.Application.Common.Notifications.INotificationDeliveryService, NotificationDeliveryService>();
 
         services.AddOptions<FrontendSettings>()

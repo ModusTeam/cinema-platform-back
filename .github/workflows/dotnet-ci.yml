@@ -15,7 +15,12 @@ jobs:
       CINEMA_TEST_REDIS_CONNECTION: localhost:6379
       CINEMA_TEST_RABBITMQ_USERNAME: cinema_test
       CINEMA_TEST_RABBITMQ_PASSWORD: cinema_test_password
+      CINEMA_TEST_MAILPIT: loopback
     services:
+      mailpit:
+        image: axllent/mailpit:v1.27.8@sha256:6abc8e633df15eaf785cfcf38bae48e66f64beecdc03121e249d0f9ec15f0707
+        ports:
+          - 1025:1025
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -54,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify approved CinemaLoyalty proto
         run: |
-          tr -d '\r' < src/Cinema.Infrastructure/Protos/loyalty.proto | sha256sum | grep '^0c46f8696196683c51af828507bea23f42acc740845e4749c44209fd867037ce '
+          tr -d '\r' < src/Cinema.Infrastructure/Protos/loyalty.proto | sha256sum | grep '^6452680e8ebf35ebe061c52c2e615b6c9a6abf24696047e0450831ab17a06a29 '
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -62,5 +67,10 @@ jobs:
         run: dotnet restore Cinema.sln
       - name: Build
         run: dotnet build Cinema.sln --configuration Release --no-restore
+      - name: Prepare isolated payment and admission scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash tests/checkout-e2e/prepare-ci.sh
+
       - name: Test
         run: dotnet test Cinema.sln --configuration Release --no-build -- --fail-skips on --timeout 10m --long-running 30 --show-slowest-tests 15

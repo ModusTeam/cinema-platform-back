@@ -6,7 +6,7 @@ namespace Cinema.Catalog.Domain.Entities;
 
 public class Language
 {
-    private static readonly Regex IsoCode = new("^[a-z]{2,10}$", RegexOptions.Compiled);
+    private static readonly Regex IsoCode = new("^[a-z]{2,10}$", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     public EntityId<Language> Id { get; private set; }
     public string Code { get; private set; } = null!;
