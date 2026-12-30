@@ -8,6 +8,7 @@ public sealed class CheckoutPolicyOptions
     public const string LegacyEconomyVersion = "legacy-v1";
     public const string TargetEconomyVersion = "target-v2";
 
+    public bool RequireClientConfirmation { get; set; }
     public bool PrepareRewardSnapshots { get; set; }
     public int? LatePaymentGraceMinutes { get; set; } = CheckoutGracePolicy.DefaultGraceMinutes;
     public string PolicyVersion { get; set; } = CheckoutGracePolicy.DefaultPolicyVersion;

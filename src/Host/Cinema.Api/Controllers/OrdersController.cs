@@ -18,6 +18,7 @@ namespace Cinema.Api.Controllers;
 public class OrdersController : ApiController
 {
     [Authorize(Roles = "User")]
+    [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
     [HttpPost("reservations")]
     public async Task<IActionResult> Reserve([FromBody] ReserveOrderRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? requestId = null)
@@ -27,6 +28,7 @@ public class OrdersController : ApiController
     }
 
     [Authorize(Roles = "User")]
+    [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
     [HttpPost("{id:guid}/checkout")]
     public async Task<IActionResult> StartCheckout(Guid id, [FromBody] StartCheckoutRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
@@ -53,6 +55,7 @@ public class OrdersController : ApiController
     }
 
     [Authorize(Roles = "User")]
+    [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateOrderRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)

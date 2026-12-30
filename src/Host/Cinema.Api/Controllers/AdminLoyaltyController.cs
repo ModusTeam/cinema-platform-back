@@ -37,6 +37,7 @@ namespace Cinema.Api.Controllers.Admin
         }
 
         [Authorize(Roles = "Admin")]
+        [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
         [HttpPost("modify-points")]
         public async Task<IActionResult> ModifyPoints(
             [FromBody] ModifyPointsRequestDto dto,

@@ -45,9 +45,9 @@ async function availability(id, available) {
   assert.equal(seat.isLocked, false);
   return { seat, age: response.headers.get('age') };
 }
-async function post(path, body) {
+async function post(path, body, key = randomUUID()) {
   return fetch(api + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'Idempotency-Key': randomUUID() },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'Idempotency-Key': key },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
   });
 }
@@ -82,11 +82,27 @@ try {
   const released = await availability(seatId, true);
 
   const paidOrder = await reserve();
-  const payment = await post('/api/orders/' + paidOrder + '/checkout', {
-    paymentToken: 'local-success-token', useLoyaltyPoints: false, applyGoldUpgrade: false,
+  const options = { useLoyaltyPoints: false, applyGoldUpgrade: false };
+  const preview = await post('/api/orders/checkout-preview', {
+    sessionId, seatIds: [seatId], orderId: paidOrder, ...options,
   });
+  assert.equal(preview.status, 200);
+  const { quoteId } = await preview.json();
+  assert.ok(quoteId);
+  const path = '/api/orders/' + paidOrder + '/checkout';
+  const request = { ...options, paymentToken: 'local-success-token', quoteId };
+  const key = randomUUID();
+  const payment = await post(path, request, key);
   assert.equal(payment.status, 200);
   assert.equal(await payment.json(), paidOrder);
+  const replay = await post(path, request, key);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.json(), paidOrder);
+  for (const change of [{ quoteId: randomUUID() }, { applyGoldUpgrade: true }]) {
+    const conflict = await post(path, { ...request, ...change }, key);
+    assert.equal(conflict.status, 409);
+    assert.equal((await conflict.json()).code, 'Order.IdempotencyConflict');
+  }
   await state(paidOrder, 1, 0); // Paid / Valid
   const paid = await availability(seatId, false);
 

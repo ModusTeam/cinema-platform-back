@@ -52,6 +52,7 @@ public static class DependencyInjection
             .Get<string[]>() ?? Array.Empty<string>();
         
         services.AddControllers();
+        services.AddScoped<Cinema.Api.Filters.ClientConfirmationFilter>();
         services.AddHttpContextAccessor();
         services.AddAuthorization(options =>
         {
