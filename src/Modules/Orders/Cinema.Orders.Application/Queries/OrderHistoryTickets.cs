@@ -24,8 +24,12 @@ internal static class OrderHistoryTickets
             .Include(ticket => ticket.Seat)!.ThenInclude(seat => seat!.SeatType)
             .ToListAsync(ct);
 
-        var ticketsByOrder = tickets.ToLookup(ticket => ticket.OrderId.Value, ticket => ticket.Adapt<TicketDto>());
+        var ticketsByOrder = tickets.ToLookup(ticket => ticket.OrderId.Value);
         foreach (OrderDto order in orders)
-            order.Tickets = ticketsByOrder[order.Id].ToList();
+        {
+            var items = ticketsByOrder[order.Id];
+            order.SeatIds = items.Select(ticket => ticket.SeatId.Value).ToArray();
+            order.Tickets = items.Select(ticket => ticket.Adapt<TicketDto>()).ToList();
+        }
     }
 }

@@ -119,6 +119,13 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
     
+    [HttpPost("{id:guid}/cancel-reservation")]
+    [Authorize(Roles = "User")]
+    public async Task<IActionResult> CancelReservation(Guid id)
+    {
+        return HandleResult(await Mediator.Send(new CancelOrderCommand(id) { PendingOnly = true }));
+    }
+
     [HttpPost("{id:guid}/cancel")]
     [Authorize(Roles = "Admin,Manager,Support,User")]
     public async Task<IActionResult> CancelMyOrder(Guid id)

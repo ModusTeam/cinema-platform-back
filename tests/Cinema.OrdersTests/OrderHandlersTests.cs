@@ -75,6 +75,22 @@ public class OrderHandlersTests
     }
 
     [Fact]
+    public async Task Pending_Only_Cancellation_Cannot_Refund_An_Already_Paid_Order()
+    {
+        string databaseName = Guid.NewGuid().ToString();
+        (Guid orderId, Guid userId, _) = await SeedCancellationOrderAsync(databaseName, 20, paid: true);
+        await using ApplicationDbContext context = CreateContext(databaseName);
+        var user = Substitute.For<ICurrentUserService>();
+        user.UserId.Returns(userId);
+        var cancellation = Substitute.For<IPaidOrderCancellation>();
+        var result = await new CancelOrderCommandHandler(context, user, cancellation)
+            .Handle(new CancelOrderCommand(orderId) { PendingOnly = true }, TestContext.Current.CancellationToken);
+
+        result.Error.Code.Should().Be("Order.InvalidState");
+        cancellation.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Cancel_Paid_Order_Delegates_To_Durable_Cancellation_Before_Marking_Tickets()
     {
         string databaseName = Guid.NewGuid().ToString();
@@ -289,6 +305,8 @@ public class OrderHandlersTests
         result.Value.ActiveOrders.Single().Tickets.Should().ContainSingle()
             .Which.Price.Should().Be(20m);
         result.Value.ActiveOrders.Single().Tickets.Single().Status.Should().Be(nameof(TicketStatus.Valid));
+        result.Value.ActiveOrders.Single().SessionId.Should().Be(session.Id.Value);
+        result.Value.ActiveOrders.Single().SeatIds.Should().Equal(seat.Id.Value);
         result.Value.PastOrders.Select(x => x.Id).Should().ContainSingle().Which.Should().Be(cancelled.Id.Value);
     }
 

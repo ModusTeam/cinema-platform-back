@@ -11,7 +11,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Cinema.Application.Orders.Commands.CancelOrder;
 
-public record CancelOrderCommand(Guid OrderId) : IRequest<Result>;
+public record CancelOrderCommand(Guid OrderId) : IRequest<Result>
+{
+    public bool PendingOnly { get; init; }
+}
 
 public class CancelOrderCommandHandler(
     IApplicationDbContext context,
@@ -55,6 +58,9 @@ public class CancelOrderCommandHandler(
         bool isAuthorizedStaff = isStaffPrivileged || managerCinemaAllowed;
         if (order.UserId != currentUserId && !isAuthorizedStaff)
             return Result.Failure(new Error("Order.NotFound", "Order not found."));
+
+        if (request.PendingOnly && order.Status != OrderStatus.Pending)
+            return Result.Failure(new Error("Order.InvalidState", "Only a pending reservation can be cancelled here."));
 
         if (paidCancellation is not null && order.Status is OrderStatus.Paid or OrderStatus.Cancelled)
             return await paidCancellation.CancelAsync(request.OrderId, currentUserId, isAuthorizedStaff, ct);
