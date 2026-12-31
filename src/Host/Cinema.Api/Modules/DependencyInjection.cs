@@ -28,7 +28,7 @@ public static class DependencyInjection
         options.AddPolicy(SeatAvailabilityCachePolicy, builder => builder.NoCache());
     }
 
-    public static IServiceCollection AddWebServices(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddWebServices(this IServiceCollection services, IConfiguration configuration, string environmentName)
     {
         Mapster.TypeAdapterConfig.GlobalSettings.Scan(Assembly.GetExecutingAssembly());
 
@@ -37,8 +37,9 @@ public static class DependencyInjection
         services.AddSchedulingApplication();
         services.AddBookingApplication();
         services.AddOrdersApplication();
-        services.AddHostedService<GoldCheckoutRecoveryWorker>();
-        services.AddInfrastructureServices(configuration);
+        services.AddHostedService<CheckoutRecoveryWorker>();
+        services.AddHostedService<NotificationDeliveryWorker>();
+        services.AddInfrastructureServices(configuration, environmentName);
         services.AddCatalogInfrastructure(configuration);
         services.AddSchedulingInfrastructure();
         services.AddBookingInfrastructure();
@@ -51,7 +52,26 @@ public static class DependencyInjection
             .Get<string[]>() ?? Array.Empty<string>();
         
         services.AddControllers();
+        services.AddScoped<Cinema.Api.Filters.ClientConfirmationFilter>();
         services.AddHttpContextAccessor();
+        services.AddAuthorization(options =>
+        {
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageMovies, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageHalls, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageSchedule, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManagePricings, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.CancelSession, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.EmergencyInterruptSession, p => p.RequireRole("Admin", "Manager"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ViewCustomerOrders, p => p.RequireRole("Admin", "Manager", "Support"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.InitiateRefund, p => p.RequireRole("Admin", "Manager", "Support"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ViewCustomerLoyalty, p => p.RequireRole("Admin", "Support"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManualPointsAdjustment, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManualGoldCompensation, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ValidateTickets, p => p.RequireRole("Admin", "Manager", "Controller"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.ManageRoles, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.SystemConfiguration, p => p.RequireRole("Admin"));
+            options.AddPolicy(Cinema.Application.Common.Constants.AuthPolicies.OwnPurchases, p => p.RequireRole("User"));
+        });
         
         services.AddCors(options =>
         {

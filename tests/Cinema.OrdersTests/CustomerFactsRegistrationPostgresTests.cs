@@ -183,9 +183,10 @@ public sealed partial class CustomerFactsPostgresTests
         await using AsyncServiceScope verify = database.Services.CreateAsyncScope();
         ApplicationDbContext db = AssertSharedContext(verify);
         User admin = await db.Users.SingleAsync(Cancellation);
-        admin.CustomerFactsRevision.Should().Be(legacy ? 0 : 1);
-        admin.RegisteredAtUtc.HasValue.Should().Be(!legacy);
-        (await db.CustomerFactRevisions.CountAsync(Cancellation)).Should().Be(legacy ? 0 : 1);
+        // S6 #10: pure service accounts (Admin without User role) never emit CustomerFacts or create a Loyalty profile.
+        admin.CustomerFactsRevision.Should().Be(0);
+        admin.RegisteredAtUtc.HasValue.Should().BeFalse();
+        (await db.CustomerFactRevisions.CountAsync(Cancellation)).Should().Be(0);
         (await verify.ServiceProvider.GetRequiredService<UserManager<User>>().IsInRoleAsync(admin, "Admin")).Should().BeTrue();
     }
 

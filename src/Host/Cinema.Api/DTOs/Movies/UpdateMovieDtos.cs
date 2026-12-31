@@ -57,6 +57,7 @@ public sealed class UpdateMovieDetailsDto
     public double? Rating { get; init; }
     public int? ReleaseYear { get; init; }
     public IReadOnlyList<Guid>? GenreIds { get; init; }
+    public IReadOnlyList<Guid>? CountryIds { get; init; }
     public IReadOnlyList<ManualCastMember>? Cast { get; init; }
     private string? _ageRestriction;
     public string? AgeRestriction
@@ -65,5 +66,21 @@ public sealed class UpdateMovieDetailsDto
         init { _ageRestriction = value; HasAgeRestriction = true; }
     }
     [JsonIgnore] public bool HasAgeRestriction { get; private set; }
+
+    private string? _originalTitle;
+    public string? OriginalTitle
+    {
+        get => _originalTitle;
+        init { _originalTitle = value; HasOriginalTitle = true; }
+    }
+    [JsonIgnore] public bool HasOriginalTitle { get; private set; }
+
+    private Guid? _originalLanguageId;
+    public Guid? OriginalLanguageId
+    {
+        get => _originalLanguageId;
+        init { _originalLanguageId = value; HasOriginalLanguageId = true; }
+    }
+    [JsonIgnore] public bool HasOriginalLanguageId { get; private set; }
 
 }

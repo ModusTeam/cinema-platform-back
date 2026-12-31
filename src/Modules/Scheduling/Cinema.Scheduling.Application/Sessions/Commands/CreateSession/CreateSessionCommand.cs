@@ -1,3 +1,4 @@
+using Cinema.Domain.Entities;
 using Cinema.Domain.Shared;
 using MediatR;
 
@@ -8,5 +9,12 @@ public record CreateSessionCommand(
     Guid HallId,
     Guid PricingId,
     DateTime StartTime,
-    bool IsLoyaltyPaymentAllowed = true
+    bool IsLoyaltyPaymentAllowed = true,
+    Guid? FormatTechnologyId = null,
+    Guid? AudioLanguageId = null,
+    Guid? SubtitleLanguageId = null,
+    string EventType = "STANDARD",
+    int PreShowMinutes = Session.DefaultPreShowMinutes,
+    int CleaningMinutes = Session.DefaultCleaningMinutes,
+    DateTime? SalesOpenAt = null
 ) : IRequest<Result<Guid>>;

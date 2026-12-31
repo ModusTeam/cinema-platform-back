@@ -31,6 +31,8 @@ enum AchievementCategory {
   ACHIEVEMENT_CATEGORY_SPECIAL = 5;
   ACHIEVEMENT_CATEGORY_STREAK = 6;
   ACHIEVEMENT_CATEGORY_SECRET = 7;
+  ACHIEVEMENT_CATEGORY_VIP = 8;
+  ACHIEVEMENT_CATEGORY_BULK = 9;
 }
 
 enum AchievementRarity {
@@ -49,15 +51,67 @@ enum AchievementStrategy {
   ACHIEVEMENT_STRATEGY_STREAK = 3;
 }
 
+enum CheckoutDebitResolutionStatus {
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_UNSPECIFIED = 0;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_APPLIED = 1;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_CLOSED_WITHOUT_DEBIT = 2;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_UNRESOLVED = 3;
+  CHECKOUT_DEBIT_RESOLUTION_STATUS_CONFLICT = 4;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Service
 // ─────────────────────────────────────────────────────────────────────────────
 
+message PrepareRewardRequest {
+  string user_id = 1;
+  string order_id = 2;
+  string attempt_id = 3;
+  string session_id = 4;
+  string cash_minor = 5;
+  string currency = 6;
+  int32 points_used = 7;
+  string event_type = 8;
+  bool gold = 9;
+}
+
+message TransitionRewardRequest {
+  string user_id = 1;
+  string order_id = 2;
+  string attempt_id = 3;
+  string snapshot_id = 4;
+  string action = 5;
+}
+
+message PrepareRewardResponse {
+  string snapshot_id = 1;
+  string policy_version = 2;
+  string fixed_at = 3;
+  string start_deadline = 4;
+  string tier = 5;
+  int32 rate_bps = 6;
+  int32 promo_bps = 7;
+  int32 reward = 8;
+  bool birthday_eligible = 9;
+  int32 birthday_extra = 10;
+  string state = 11;
+  string started_at = 12;
+}
+
+message TransitionRewardResponse {
+  string snapshot_id = 1;
+  string state = 2;
+  string started_at = 3;
+}
+
 service LoyaltyService {
+  rpc PrepareReward(PrepareRewardRequest) returns (PrepareRewardResponse);
+  rpc TransitionReward(TransitionRewardRequest) returns (TransitionRewardResponse);
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
   rpc GetFullProfile(GetFullProfileRequest) returns (GetFullProfileResponse);
   rpc GetTransactions(GetTransactionsRequest) returns (GetTransactionsResponse);
   rpc DeductPoints(DeductPointsRequest) returns (DeductPointsResponse);
+  rpc ResolveCheckoutDebit(ResolveCheckoutDebitRequest) returns (ResolveCheckoutDebitResponse);
   rpc UseGoldUpgrade(UseGoldUpgradeRequest) returns (UseGoldUpgradeResponse);
   rpc RefundPoints(RefundPointsRequest) returns (RefundPointsResponse);
   rpc CalculateDiscount(CalculateDiscountRequest) returns (CalculateDiscountResponse);
@@ -67,6 +121,7 @@ service LoyaltyService {
   rpc ModifyUserPoints(ModifyUserPointsRequest) returns (ModifyUserPointsResponse);
   rpc GetAdminUsers(GetAdminUsersRequest) returns (GetAdminUsersResponse);
   rpc GrantVipStatus(GrantVipStatusRequest) returns (GrantVipStatusResponse);
+  rpc CompensateGoldLoss(CompensateGoldLossRequest) returns (CompensateGoldLossResponse);
 }
 
 service AchievementsService {
@@ -114,6 +169,13 @@ message GetFullProfileResponse {
   string balance_expires_at = 8;
   bool is_birthday_week = 9;
   bool gold_upgrade_available = 10;
+  string gold_upgrade_status_reason = 11;
+  string gold_upgrade_order_id = 12;
+  repeated string previous_month_pending_gold_order_ids = 13;
+  int32 expiring_points = 14;
+  string birthday_gift_status = 15;
+  int32 birthday_remaining = 16;
+  string expiry_source_key = 17;
 }
 
 message GetTransactionsRequest {
@@ -130,6 +192,8 @@ message LoyaltyTransactionMessage {
   string order_id = 5;
   string description = 6;
   string created_at = 7;
+  string expires_at = 8;
+  string category = 9;
 }
 
 message GetTransactionsResponse {
@@ -150,6 +214,20 @@ message DeductPointsRequest {
 
 message DeductPointsResponse {
   bool success = 1;
+  int32 balance_after = 2;
+  string error_message = 3;
+}
+
+message ResolveCheckoutDebitRequest {
+  string user_id = 1;
+  string order_id = 2;
+  int32 amount = 3;
+  string idempotency_key = 4;
+  bool close_if_absent = 5;
+}
+
+message ResolveCheckoutDebitResponse {
+  CheckoutDebitResolutionStatus status = 1;
   int32 balance_after = 2;
   string error_message = 3;
 }
@@ -253,6 +331,7 @@ message ModifyUserPointsRequest {
   string admin_id = 2;
   int32 points = 3;
   string reason = 4;
+  optional string operation_id = 5;
 }
 
 message ModifyUserPointsResponse {
@@ -291,6 +370,25 @@ message GrantVipStatusResponse {
   string user_id = 1;
   string new_tier = 2;
   bool success = 3;
+}
+
+message CompensateGoldLossRequest {
+  string compensation_id = 1;
+  string user_id = 2;
+  string order_id = 3;
+  string admin_id = 4;
+  int32 points = 5;
+  string reason = 6;
+}
+
+message CompensateGoldLossResponse {
+  string compensation_id = 1;
+  string user_id = 2;
+  string order_id = 3;
+  int32 points = 4;
+  int32 balance = 5;
+  string tier = 6;
+  bool success = 7;
 }
 
 message AchievementDto {

@@ -40,7 +40,7 @@ public class PaidCurrencyMigrationPostgresTests
             if (prior)
             {
                 await db.GetService<IMigrator>().MigrateAsync("20261102180649_PreserveFullRefundProviderReferences", Ct);
-                await AddParents(db, user, session);
+                await HistoricalOrderParents.InsertAsync(db, user, session, Ct);
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO orders (id,total_amount,paid_amount,booking_date,paid_at,status,payment_transaction_id,user_id,session_id,points_used,
                     gold_checkout_state,gold_original_ticket_price,gold_original_total,gold_original_paid,gold_use_confirmed,gold_payment_outcome_unknown)

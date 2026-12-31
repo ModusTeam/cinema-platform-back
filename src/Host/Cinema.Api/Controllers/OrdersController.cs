@@ -1,4 +1,5 @@
-﻿using Cinema.Application.Orders.Commands.CancelOrder;
+using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Orders.Commands.CancelOrder;
 using Cinema.Application.Orders.Commands.CreateOrder;
 using Cinema.Application.Orders.Commands.StartCheckout;
 using Cinema.Application.Orders.Dtos;
@@ -16,19 +17,34 @@ namespace Cinema.Api.Controllers;
 [Authorize]
 public class OrdersController : ApiController
 {
+    [Authorize(Roles = "User")]
+    [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
     [HttpPost("reservations")]
-    public async Task<IActionResult> Reserve([FromBody] ReserveOrderRequest request)
+    public async Task<IActionResult> Reserve([FromBody] ReserveOrderRequest request,
+        [FromHeader(Name = "Idempotency-Key")] string? requestId = null)
     {
-        var result = await Mediator.Send(new ReserveOrderCommand(request.SessionId, request.SeatIds));
+        var result = await Mediator.Send(new ReserveOrderCommand(request.SessionId, request.SeatIds, requestId));
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
+    [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
     [HttpPost("{id:guid}/checkout")]
-    public async Task<IActionResult> StartCheckout(Guid id, [FromBody] StartCheckoutRequest request)
+    public async Task<IActionResult> StartCheckout(Guid id, [FromBody] StartCheckoutRequest request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
     {
         var result = await Mediator.Send(new StartCheckoutCommand(
-            id, request.PaymentToken, request.UseLoyaltyPoints, request.ApplyGoldUpgrade));
+            id, request.PaymentToken, request.UseLoyaltyPoints, request.ApplyGoldUpgrade, request.QuoteId, idempotencyKey));
         return HandleResult(result);
+    }
+
+    [Authorize(Roles = "User")]
+    [HttpPost("{id:guid}/cancel-uncertain-debit")]
+    public async Task<IActionResult> CancelUncertainDebit(Guid id,
+        [FromServices] IOrderCheckoutOrchestrator checkout, CancellationToken ct)
+    {
+        if (UserId == Guid.Empty) return Unauthorized();
+        return HandleResult(await checkout.CancelUncertainDebitAsync(UserId, id, ct));
     }
 
     [HttpGet("{id:guid}/status")]
@@ -38,8 +54,11 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
+    [ServiceFilter(typeof(Cinema.Api.Filters.ClientConfirmationFilter))]
     [HttpPost]
-    public async Task<IActionResult> Create([FromBody] CreateOrderRequest request)
+    public async Task<IActionResult> Create([FromBody] CreateOrderRequest request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
     {
         var command = new CreateOrderCommand
         {
@@ -47,13 +66,16 @@ public class OrdersController : ApiController
             SeatIds = request.SeatIds, 
             PaymentToken = request.PaymentToken, 
             UseLoyaltyPoints = request.UseLoyaltyPoints,
-            ApplyGoldUpgrade = request.ApplyGoldUpgrade
+            ApplyGoldUpgrade = request.ApplyGoldUpgrade,
+            QuoteId = request.QuoteId,
+            IdempotencyKey = idempotencyKey
         };
         
         var result = await Mediator.Send(command);
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost("loyalty-discount-preview")]
     public async Task<IActionResult> PreviewLoyaltyDiscount([FromBody] LoyaltyDiscountPreviewRequest request)
     {
@@ -62,6 +84,7 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpPost("checkout-preview")]
     public async Task<IActionResult> PreviewCheckout([FromBody] CheckoutPreviewRequest request)
     {
@@ -69,20 +92,26 @@ public class OrdersController : ApiController
             request.SessionId,
             request.SeatIds,
             request.UseLoyaltyPoints,
-            request.ApplyGoldUpgrade);
+            request.ApplyGoldUpgrade,
+            request.OrderId,
+            request.RequestedLoyaltyPoints);
 
         var result = await Mediator.Send(query);
         return HandleResult(result);
     }
 
+    [Authorize(Roles = "User")]
     [HttpGet]
-    public async Task<ActionResult<List<OrderDto>>> GetMyOrders()
+    public async Task<ActionResult<OrderHistoryVm>> GetMyOrders(
+        [FromQuery] int? limit = null,
+        [FromQuery] int? skip = null,
+        [FromQuery] string? cursor = null)
     {
-        var result = await Mediator.Send(new GetMyOrdersQuery());
+        var result = await Mediator.Send(new GetMyOrdersQuery(limit, skip, cursor));
         return HandleResult(result);
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager,Support")]
     [HttpGet("user/{userId:guid}")]
     public async Task<IActionResult> GetOrdersByUserId(Guid userId)
     {
@@ -90,8 +119,15 @@ public class OrdersController : ApiController
         return HandleResult(result);
     }
     
+    [HttpPost("{id:guid}/cancel-reservation")]
+    [Authorize(Roles = "User")]
+    public async Task<IActionResult> CancelReservation(Guid id)
+    {
+        return HandleResult(await Mediator.Send(new CancelOrderCommand(id) { PendingOnly = true }));
+    }
+
     [HttpPost("{id:guid}/cancel")]
-    [Authorize]
+    [Authorize(Roles = "Admin,Manager,Support,User")]
     public async Task<IActionResult> CancelMyOrder(Guid id)
     {
         var result = await Mediator.Send(new CancelOrderCommand(id));
@@ -99,8 +135,8 @@ public class OrdersController : ApiController
     }
 }
 
-public record CreateOrderRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds, string PaymentToken, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false);
+public record CreateOrderRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds, string PaymentToken, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false, Guid? QuoteId = null);
 public record ReserveOrderRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds);
-public record StartCheckoutRequest(string PaymentToken, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false);
+public record StartCheckoutRequest(string PaymentToken, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false, Guid? QuoteId = null);
 public record LoyaltyDiscountPreviewRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds);
-public record CheckoutPreviewRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false);
+public record CheckoutPreviewRequest([property: JsonRequired] Guid SessionId, List<Guid> SeatIds, bool UseLoyaltyPoints = false, bool ApplyGoldUpgrade = false, Guid? OrderId = null, int? RequestedLoyaltyPoints = null);

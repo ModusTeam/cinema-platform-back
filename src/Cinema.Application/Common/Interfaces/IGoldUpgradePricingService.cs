@@ -11,7 +11,7 @@ public interface IGoldUpgradePricingService
         CancellationToken ct = default);
 }
 
-public sealed record GoldUpgradeTicketPrice(Guid SeatId, decimal Price);
+public sealed record GoldUpgradeTicketPrice(Guid SeatId, decimal Price, decimal? StandardPriceSnapshot = null);
 
 public sealed record GoldUpgradePricingQuote(
     bool IsApplied,

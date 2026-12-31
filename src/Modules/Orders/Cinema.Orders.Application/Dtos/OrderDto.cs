@@ -5,6 +5,8 @@ public record MyOrdersVm(List<OrderDto> ActiveOrders, List<OrderDto> PastOrders)
 public class OrderDto
 {
     public Guid Id { get; set; }
+    public Guid SessionId { get; set; }
+    public Guid[] SeatIds { get; set; } = [];
     public DateTime CreatedAt { get; set; }
     public decimal TotalAmount { get; set; }
     public string Status { get; set; } = string.Empty;

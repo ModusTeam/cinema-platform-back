@@ -47,7 +47,12 @@ public class Seat
         int gridY,
         SeatStatus status,
         EntityId<Hall> hallId,
-        EntityId<SeatType> seatTypeId) => new(id, rowLabel, number, gridX, gridY, SeatStatus.Active, hallId, seatTypeId);
+        EntityId<SeatType> seatTypeId)
+    {
+        if (status is not (SeatStatus.Active or SeatStatus.Maintenance))
+            throw new DomainException("Physical seat status must be Active or Maintenance.");
+        return new(id, rowLabel, number, gridX, gridY, status, hallId, seatTypeId);
+    }
     
     public void ChangeType(EntityId<SeatType> newSeatTypeId)
     {
@@ -56,6 +61,8 @@ public class Seat
 
     public void SetStatus(SeatStatus status)
     {
+        if (status is not (SeatStatus.Active or SeatStatus.Maintenance))
+            throw new DomainException("Physical seat status must be Active or Maintenance.");
         Status = status;
     }
 

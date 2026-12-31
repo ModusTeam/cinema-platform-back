@@ -8,6 +8,8 @@ public class UpdateSeatStatusValidator : AbstractValidator<UpdateSeatStatusComma
     public UpdateSeatStatusValidator()
     {
         RuleFor(x => x.SeatId).NotEmpty();
-        RuleFor(x => x.NewStatus).IsInEnum().WithMessage("Invalid status value.");
+        RuleFor(x => x.NewStatus)
+            .Must(status => status is SeatStatus.Active or SeatStatus.Maintenance)
+            .WithMessage("Physical seat status must be Active or Maintenance.");
     }
 }

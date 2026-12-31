@@ -12,17 +12,23 @@ public class CreateTechnologyCommandHandler(IApplicationDbContext context)
 {
     public async Task<Result<Guid>> Handle(CreateTechnologyCommand request, CancellationToken ct)
     {
+        var normalizedName = request.Name.Trim();
         var exists = await context.Technologies
-            .AnyAsync(t => t.Name == request.Name, ct);
+            .AnyAsync(t => t.Name.ToLower() == normalizedName.ToLower(), ct);
 
         if (exists)
         {
-            return Result.Failure<Guid>(new Error("Technology.Exists", $"Technology '{request.Name}' already exists."));
+            return Result.Failure<Guid>(new Error("Technology.Exists", $"Technology '{normalizedName}' already exists."));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Type) || !TechnologyTypes.Allowed.Contains(request.Type.Trim()))
+        {
+            return Result.Failure<Guid>(new Error("Technology.InvalidType", "Technology type must be VIDEO_FORMAT, PROJECTION, or AUDIO."));
         }
 
         var id = EntityId<Technology>.New();
         
-        var technology = Technology.New(id, request.Name, request.Type);
+        var technology = Technology.New(id, normalizedName, request.Type);
 
         context.Technologies.Add(technology);
         await context.SaveChangesAsync(ct);

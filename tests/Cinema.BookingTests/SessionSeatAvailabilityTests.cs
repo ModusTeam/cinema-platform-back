@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Seats.Commands.LockSeat;
 using Cinema.Application.Sessions.Queries.GetSessionSeats;
 using Cinema.Booking.Infrastructure.Services;
 using Cinema.Catalog.Domain.Entities;
@@ -123,6 +124,38 @@ public class SessionSeatAvailabilityTests
 
         decoded.Should().Be(legacy);
         decoded!.IsLockedByCurrentUser.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LockSeat_Rejects_Maintenance_Seat()
+    {
+        await using ApplicationDbContext context = new AvailabilityDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        Hall hall = Hall.Create(EntityId<Hall>.New(), "Maint hall");
+        SeatType type = SeatType.New(EntityId<SeatType>.New(), "Standard", null);
+        Movie movie = Movie.CreateManual("Test movie", "Test", 90, DateTime.UtcNow.Year, MovieStatus.Active);
+        Pricing pricing = Pricing.New(EntityId<Pricing>.New(), "Test pricing");
+        DateTime start = DateTime.UtcNow.AddDays(1);
+        Session session = Session.Create(EntityId<Session>.New(), start, start.AddHours(2), movie.Id, hall.Id, pricing.Id);
+        Seat maintSeat = Seat.New(EntityId<Seat>.New(), "1", 1, 1, 1, SeatStatus.Maintenance, hall.Id, type.Id);
+        hall.ApplyLayout([maintSeat]);
+        context.Halls.Add(hall);
+        context.SeatTypes.Add(type);
+        context.Movies.Add(movie);
+        context.Pricings.Add(pricing);
+        context.Sessions.Add(session);
+        await context.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        ICurrentUserService currentUser = Substitute.For<ICurrentUserService>();
+        currentUser.UserId.Returns(Guid.NewGuid());
+        ISeatLockingService locking = Substitute.For<ISeatLockingService>();
+
+        var result = await new LockSeatCommandHandler(locking, currentUser, context)
+            .Handle(new LockSeatCommand(session.Id.Value, maintSeat.Id.Value), TestContext.Current.CancellationToken);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("Seat.NotActive");
+        await locking.DidNotReceiveWithAnyArgs().LockSeatAsync(default, default, default, default);
     }
 
     private sealed class AvailabilityDbContext(DbContextOptions<ApplicationDbContext> options) : ApplicationDbContext(options)

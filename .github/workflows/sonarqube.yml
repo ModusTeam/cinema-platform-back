@@ -22,7 +22,12 @@ jobs:
       CINEMA_TEST_REDIS_CONNECTION: localhost:6379
       CINEMA_TEST_RABBITMQ_USERNAME: cinema_test
       CINEMA_TEST_RABBITMQ_PASSWORD: cinema_test_password
+      CINEMA_TEST_MAILPIT: loopback
     services:
+      mailpit:
+        image: axllent/mailpit:v1.27.8@sha256:6abc8e633df15eaf785cfcf38bae48e66f64beecdc03121e249d0f9ec15f0707
+        ports:
+          - 8025:8025
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -95,12 +100,17 @@ jobs:
           /k:"5e375a2d13b64dea05d851d482cd822e3055272a"
           /o:"modusteam"
           /d:sonar.token="$SONAR_TOKEN"
-          /d:sonar.cs.vscoveragexml.reportsPaths=coverage.xml
+          /d:sonar.cs.vscoveragexml.reportsPaths=coverage.xml,seed-coverage.xml
           /d:sonar.dotnet.excludeTestProjects=true
           /d:sonar.coverage.exclusions="tests/**,**/obj/**,**/*.g.cs,**/*.Designer.cs,**/*ModelSnapshot.cs"
 
       - name: Build
         run: dotnet build Cinema.sln --configuration Release --no-incremental
+
+      - name: Prepare isolated payment and admission scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash tests/checkout-e2e/prepare-ci.sh --coverage
 
       - name: Test with coverage
         run: >-
@@ -112,7 +122,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sonar-coverage
-          path: coverage.xml
+          path: |
+            coverage.xml
+            seed-coverage.xml
           if-no-files-found: error
 
       - name: End SonarQube analysis

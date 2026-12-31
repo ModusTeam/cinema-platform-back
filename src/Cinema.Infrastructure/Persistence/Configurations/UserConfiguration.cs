@@ -25,5 +25,14 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(x => x.DateOfBirth)
             .IsRequired(false)
             .HasConversion(new DateTimeUtcConverter());
+
+        builder.Property(x => x.CreatedAt)
+            .IsRequired()
+            .HasDefaultValueSql("now()")
+            .HasConversion(new DateTimeUtcConverter());
+
+        builder.Property(x => x.IsActive)
+            .IsRequired()
+            .HasDefaultValue(true);
     }
 }

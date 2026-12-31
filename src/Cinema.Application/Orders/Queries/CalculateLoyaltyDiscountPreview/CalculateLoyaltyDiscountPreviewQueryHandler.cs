@@ -2,6 +2,7 @@ using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
+using Cinema.Domain.Exceptions;
 using Cinema.Domain.Shared;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -34,6 +35,9 @@ public class CalculateLoyaltyDiscountPreviewQueryHandler(
         var session = await context.Sessions
             .Include(s => s.Pricing)
             .ThenInclude(p => p!.PricingItems)
+            .Include(s => s.FormatTechnology)
+            .Include(s => s.Hall)
+            .ThenInclude(h => h!.Cinema)
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == sessionId, ct);
 
@@ -91,8 +95,23 @@ public class CalculateLoyaltyDiscountPreviewQueryHandler(
                 new Error("Order.SeatsSold", "Seats already sold."));
         }
 
-        var orderAmount = seats.Sum(seat =>
-            priceCalculator.CalculatePrice(session.Pricing, seat.SeatTypeId, session.StartTime));
+        decimal orderAmount;
+        try
+        {
+            orderAmount = seats.Sum(seat => priceCalculator is IS4PriceCalculator s4
+                ? s4.CalculateTicketPrice(
+                    session.Pricing, seat.SeatTypeId, session.StartTime,
+                    session.FormatTechnology?.Name, session.EventType, session.Hall?.Cinema?.TimeZone).TotalPrice
+                : priceCalculator.CalculatePrice(session.Pricing, seat.SeatTypeId, session.StartTime));
+        }
+        catch (PricingConflictException ex)
+        {
+            return Result.Failure<LoyaltyDiscountPreviewDto>(new Error("Pricing.Conflict", ex.Message));
+        }
+        catch (PriceNotConfiguredException ex)
+        {
+            return Result.Failure<LoyaltyDiscountPreviewDto>(new Error("Pricing.NotConfigured", ex.Message));
+        }
 
         if (!session.IsLoyaltyPaymentAllowed)
         {

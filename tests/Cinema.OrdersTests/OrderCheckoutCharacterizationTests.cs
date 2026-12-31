@@ -25,6 +25,20 @@ namespace Cinema.OrdersTests;
 public class OrderCheckoutCharacterizationTests
 {
     [Fact]
+    public void Ticket_Purchase_Declares_Version_And_Event_Identity()
+    {
+        Guid eventId = Guid.NewGuid();
+        var data = new NestJsTicketPurchasedDto(eventId, Guid.NewGuid(), Guid.NewGuid(),
+            100, 100, 0, "STANDARD", DateTime.UnixEpoch, "", "", "", DateTime.UnixEpoch,
+            "", 100, 0, 100, Guid.NewGuid(), DateTime.UnixEpoch);
+        var envelope = new NestJsTicketPurchasedEvent("TicketPurchased", data);
+        var payload = System.Text.Json.JsonSerializer.SerializeToElement(envelope).GetProperty("data");
+
+        payload.GetProperty("eventId").GetGuid().Should().Be(eventId);
+        payload.GetProperty("schemaVersion").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
     public async Task Confirmation_recovery_does_not_hide_a_conflicting_persisted_currency()
     {
         await using CheckoutFixture f = await CheckoutFixture.CreateAsync();
@@ -424,24 +438,50 @@ public class OrderCheckoutCharacterizationTests
     }
 
     [Fact]
-    public async Task Gold_Consumption_Failure_Leaves_Order_Pending()
+    public async Task Gold_Consumption_Failure_Leaves_Order_Pending_With_Updated_Quote_And_Allows_Retry_Without_Gold()
     {
-        await using CheckoutFixture fixture = await CheckoutFixture.CreateAsync();
+        await using CheckoutFixture fixture = await CheckoutFixture.CreateAsync(ticketPrices: [500m]);
         fixture.Gold.CalculateAsync(Arg.Any<Session>(), Arg.Any<IReadOnlyCollection<GoldUpgradeTicketPrice>>(), Arg.Any<CancellationToken>())
-            .Returns(Result.Success(new GoldUpgradePricingQuote(true, 30m, 20m, fixture.Seat.Id.Value, 50m, 30m, null)));
+            .Returns(Result.Success(new GoldUpgradePricingQuote(true, 400m, 100m, fixture.Seat.Id.Value, 500m, 400m, null)));
         fixture.Loyalty.UseGoldUpgradeAsync(fixture.UserId, fixture.Order.Id.Value, Arg.Any<CancellationToken>())
-            .Returns((false, "unavailable"));
+            .Returns((false, "quota used"));
+        // D1.2 example: 500 total, balance 300 -> 50% cap gives 250 points + 250 cash without GOLD.
+        fixture.Loyalty.CalculateDiscountAsync(fixture.UserId, 500m, Arg.Any<CancellationToken>())
+            .Returns((true, 250, 250m));
 
-        Result<Guid> result = await fixture.CheckoutAsync(gold: true);
+        Result<Guid> result = await fixture.CheckoutAsync(gold: true, usePoints: true);
 
         result.Error.Code.Should().Be("Order.GoldUpgradeFailed");
+        var updatedQuote = result.Error.Metadata.Should().BeOfType<Cinema.Application.Orders.Queries.CalculateCheckoutPreview.CheckoutPreviewDto>().Subject;
+        updatedQuote.GoldUpgrade.Requested.Should().BeFalse();
+        updatedQuote.LoyaltyPoints.PointsToDeduct.Should().Be(250);
+        updatedQuote.FinalAmountToPay.Should().Be(250m);
+        updatedQuote.QuoteId.Should().NotBeNull();
+
         fixture.Order.Status.Should().Be(OrderStatus.Pending);
-        fixture.Order.TotalAmount.Should().Be(50m);
+        fixture.Order.TotalAmount.Should().Be(500m);
+        fixture.Order.GoldCheckoutState.Should().Be(GoldCheckoutState.Rejected);
+        fixture.Tickets.Single().TicketStatus.Should().Be(TicketStatus.Reserved);
+        await fixture.Locks.DidNotReceiveWithAnyArgs().UnlockSeatsAsync(default, default!, default, TestContext.Current.CancellationToken);
         await fixture.Payment.DidNotReceiveWithAnyArgs().ProcessPaymentAsync(default, default!, default!, TestContext.Current.CancellationToken);
+
+        // Retrying with GOLD again on the same order is permanently disallowed.
+        Result<Guid> goldRetry = await fixture.CheckoutAsync(gold: true, usePoints: true);
+        goldRetry.Error.Code.Should().Be("Order.GoldUpgradeDisallowed");
+
+        // Confirming the updated non-GOLD quote succeeds (250 points + 250 cash).
+        fixture.Loyalty.DeductPointsAsync(fixture.UserId, 250, fixture.Order.Id.Value, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((true, 50, ""));
+        fixture.Payment.ProcessPaymentAsync(250m, "UAH", "token", Arg.Any<CancellationToken>())
+            .Returns(PaymentResult.Success("paid-without-gold"));
+
+        Result<Guid> retryWithoutGold = await fixture.CheckoutAsync(gold: false, usePoints: true);
+        retryWithoutGold.IsSuccess.Should().BeTrue();
+        await fixture.Payment.Received(1).ProcessPaymentAsync(250m, "UAH", "token", Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task Unknown_Payment_Outcome_Still_Compensates_Gold_And_Retains_Points_For_Reconciliation()
+    public async Task Unknown_Payment_Outcome_Retains_Gold_Reservation_And_Points_For_Reconciliation()
     {
         await using CheckoutFixture fixture = await CheckoutFixture.CreateAsync();
         fixture.Gold.CalculateAsync(Arg.Any<Session>(), Arg.Any<IReadOnlyCollection<GoldUpgradeTicketPrice>>(), Arg.Any<CancellationToken>())
@@ -454,17 +494,22 @@ public class OrderCheckoutCharacterizationTests
         fixture.Payment.ProcessPaymentAsync(20m, "UAH", "token", Arg.Any<CancellationToken>())
             .Returns<Task<PaymentResult>>(_ => throw new InvalidOperationException("unknown provider outcome"));
 
-        fixture.Loyalty.RollbackGoldUpgradeAsync(fixture.UserId, fixture.Order.Id.Value, Arg.Any<CancellationToken>()).Returns((true, ""));
         Result<Guid> result = await fixture.CheckoutAsync(gold: true, usePoints: true);
 
         result.Error.Code.Should().Be("Payment.OutcomeUnknown");
         fixture.Context.ChangeTracker.Clear();
         Order persisted = await fixture.Context.Orders.SingleAsync(TestContext.Current.CancellationToken);
         persisted.Status.Should().Be(OrderStatus.PaymentOutcomeUnknown);
-        persisted.GoldCheckoutState.Should().Be(GoldCheckoutState.Compensated);
-        persisted.TotalAmount.Should().Be(50m);
-        fixture.Tickets.Single().IsGoldUpgraded.Should().BeFalse();
+        // D8: Unknown payment retains GOLD reservation and discounted order state until reconciliation.
+        persisted.GoldCheckoutState.Should().Be(GoldCheckoutState.Consumed);
+        persisted.GoldPaymentOutcomeUnknown.Should().BeTrue();
         fixture.Tickets.Single().TicketStatus.Should().Be(TicketStatus.Reserved);
+
+        // Background recovery worker must not release GOLD while payment outcome is unknown.
+        await new OrderCheckoutOrchestrator(fixture.Context, fixture.Loyalty, fixture.Payment.AsProvider(), fixture.Locks,
+                fixture.Gold, fixture.Publisher, NullLogger<OrderCheckoutOrchestrator>.Instance)
+            .RecoverGoldCheckoutsAsync(TestContext.Current.CancellationToken);
+
         fixture.Context.Entry(persisted).Property(order => order.BookingDate).CurrentValue = DateTime.UtcNow.AddHours(-1);
         await fixture.Context.SaveChangesAsync(TestContext.Current.CancellationToken);
         await new CancelExpiredOrdersJob(fixture.Context, fixture.Locks, Substitute.For<ITicketNotifier>(),
@@ -476,7 +521,7 @@ public class OrderCheckoutCharacterizationTests
         Result cancellation = await new CancelOrderCommandHandler(fixture.Context, currentUser)
             .Handle(new CancelOrderCommand(fixture.Order.Id.Value), TestContext.Current.CancellationToken);
         cancellation.Error.Code.Should().Be("Order.PaymentReconciliationRequired");
-        await fixture.Loyalty.Received(1).RollbackGoldUpgradeAsync(fixture.UserId, fixture.Order.Id.Value, Arg.Any<CancellationToken>());
+        await fixture.Loyalty.DidNotReceiveWithAnyArgs().RollbackGoldUpgradeAsync(default, default, TestContext.Current.CancellationToken);
         await fixture.Loyalty.DidNotReceiveWithAnyArgs().RefundPointsAsync(default, default, default, default!, TestContext.Current.CancellationToken);
     }
 
@@ -545,16 +590,27 @@ public class OrderCheckoutCharacterizationTests
         try { await fixture.CheckoutAsync(gold: true, usePoints: failure is "deduct" or "discount" or "exception" or "cancellation"); }
         catch (Exception) when (failure is "exception" or "cancellation") { }
 
-        await fixture.Loyalty.Received(1).RollbackGoldUpgradeAsync(fixture.UserId, fixture.Order.Id.Value,
-            Arg.Is<CancellationToken>(token => !token.IsCancellationRequested));
         fixture.Context.ChangeTracker.Clear();
         Order persisted = await fixture.Context.Orders.SingleAsync(TestContext.Current.CancellationToken);
-        persisted.TotalAmount.Should().Be(50m);
-        persisted.PaidAmount.Should().Be(50m);
         Ticket ticket = await fixture.Context.Tickets.SingleAsync(TestContext.Current.CancellationToken);
-        ticket.PriceSnapshot.Should().Be(50m);
-        ticket.IsGoldUpgraded.Should().BeFalse();
-        ticket.TicketStatus.Should().Be(failure == "confirmation" ? TicketStatus.Reserved : TicketStatus.Released);
+        if (failure == "confirmation")
+        {
+            // D8: Payment succeeded before confirmation save failed; GOLD stays held for reconciliation.
+            await fixture.Loyalty.DidNotReceiveWithAnyArgs().RollbackGoldUpgradeAsync(default, default, TestContext.Current.CancellationToken);
+            persisted.Status.Should().Be(OrderStatus.PaymentOutcomeUnknown);
+            persisted.GoldCheckoutState.Should().Be(GoldCheckoutState.Consumed);
+            ticket.TicketStatus.Should().Be(TicketStatus.Reserved);
+        }
+        else
+        {
+            await fixture.Loyalty.Received(1).RollbackGoldUpgradeAsync(fixture.UserId, fixture.Order.Id.Value,
+                Arg.Is<CancellationToken>(token => !token.IsCancellationRequested));
+            persisted.TotalAmount.Should().Be(50m);
+            persisted.PaidAmount.Should().Be(50m);
+            ticket.PriceSnapshot.Should().Be(50m);
+            ticket.IsGoldUpgraded.Should().BeFalse();
+            ticket.TicketStatus.Should().Be(TicketStatus.Released);
+        }
     }
 
     [Fact]
@@ -723,7 +779,7 @@ public class OrderCheckoutCharacterizationTests
         public Task<Result<Guid>> CheckoutAsync(Guid? orderId = null, Guid? userId = null, Guid? sessionId = null,
             List<Guid>? seatIds = null, bool gold = false, bool usePoints = false, CancellationToken? ct = null)
         {
-            OrderCheckoutOrchestrator checkout = new(Context, Loyalty, Payment, Locks, Gold, Publisher,
+            OrderCheckoutOrchestrator checkout = new(Context, Loyalty, Payment.AsProvider(), Locks, Gold, Publisher,
                 NullLogger<OrderCheckoutOrchestrator>.Instance);
             return checkout.ProcessCheckoutAsync(userId ?? UserId, sessionId ?? Session.Id.Value,
                 seatIds ?? [Seat.Id.Value], orderId ?? Order.Id.Value, gold, usePoints, "token", ct ?? TestContext.Current.CancellationToken);

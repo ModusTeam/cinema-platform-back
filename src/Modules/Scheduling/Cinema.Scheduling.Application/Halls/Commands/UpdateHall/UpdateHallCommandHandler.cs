@@ -19,16 +19,17 @@ public class UpdateHallCommandHandler(IApplicationDbContext context) : IRequestH
 
         if (hall == null)
             return Result.Failure(new Error("Hall.NotFound", "Hall not found."));
-        
+
+        var trimmedName = request.Name.Trim();
         var nameTaken = await context.Halls
-            .AnyAsync(h => h.Name == request.Name && h.Id != hallId && h.IsActive, cancellationToken);
+            .AnyAsync(h => h.CinemaId == hall.CinemaId && h.Name == trimmedName && h.Id != hallId && h.IsActive, cancellationToken);
 
         if (nameTaken)
-            return Result.Failure(new Error("Hall.NameExists", "Another hall with this name already exists."));
+            return Result.Failure(new Error("Hall.NameExists", "Another hall with this name already exists in this cinema."));
 
         try
         {
-            hall.UpdateDetails(request.Name);
+            hall.UpdateDetails(trimmedName);
             await context.SaveChangesAsync(cancellationToken);
         }
         catch (DomainException ex)

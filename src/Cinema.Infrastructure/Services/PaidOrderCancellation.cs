@@ -1,14 +1,15 @@
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
+using Cinema.Application.Common.Contracts;
 using Cinema.Application.Common.Interfaces;
-using Cinema.Application.Common.Models.Payments;
 using Cinema.Application.Common.Utils;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
 using Cinema.Domain.Shared;
 using Cinema.Infrastructure.Persistence;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -19,11 +20,21 @@ namespace Cinema.Infrastructure.Services;
 // Each database phase owns a real DI scope, including its context, interceptor,
 // publisher and outbox. No failed context or deferred notifications are reused.
 public sealed class PaidOrderCancellation(
-    IServiceScopeFactory scopes, IPaymentService payment, ILoyaltyService loyalty) : IPaidOrderCancellation
+    IServiceScopeFactory scopes,
+    IPaymentProviderAdapter payment,
+    ILoyaltyService loyalty,
+    Cinema.Application.Common.Settings.CheckoutPolicyOptions? policyOptions = null) : IPaidOrderCancellation
 {
     private const string Reconciliation = "Payment.RefundReconciliationRequired";
+    private int OrdinaryCutoffMinutes => policyOptions?.EffectiveOrdinaryRefundCutoffMinutes ?? 10;
 
-    public async Task<Result> CancelAsync(Guid orderId, Guid? actorId, bool isAdmin, CancellationToken ct)
+    public Task<Result> CancelAsync(Guid orderId, Guid? actorId, bool isAdmin, CancellationToken ct)
+        => CancelInternalAsync(orderId, actorId, isAdmin, allowUsedTickets: false, ct);
+
+    public Task<Result> CancelForSessionIncidentAsync(Guid orderId, Guid actorId, bool allowUsedTickets, CancellationToken ct)
+        => CancelInternalAsync(orderId, actorId, isAdmin: true, allowUsedTickets, ct);
+
+    private async Task<Result> CancelInternalAsync(Guid orderId, Guid? actorId, bool isAdmin, bool allowUsedTickets, CancellationToken ct)
     {
         if (actorId == Guid.Empty || actorId is null && !isAdmin) return Fail("Auth.Required", "User not authenticated");
         PaidCancellation? claim = null;
@@ -31,7 +42,7 @@ public sealed class PaidOrderCancellation(
         try
         {
             Result<PaidCancellation> admission;
-            try { admission = await Claim(orderId, actorId, isAdmin, ct); }
+            try { admission = await Claim(orderId, actorId, isAdmin, allowUsedTickets, ct); }
             catch (Exception exception) when (!IsLockTimeout(exception))
             {
                 // A lost commit acknowledgement is never replayed. Query the
@@ -48,15 +59,16 @@ public sealed class PaidOrderCancellation(
             bool acquired = await UpdateAt(claim.Id, (op, now) => op.TryAcquire(token, now), ct);
             if (!acquired) return Fail("Order.Busy", "Cancellation is already being processed. Retry later.");
             claim = (await Read(claim.Id, ct))!;
-            if (claim.MoneyState == CancellationStepState.Unknown)
-                return await Release(claim.Id, token, Reconciliation);
-            if (claim.MoneyState == CancellationStepState.Ready)
+            if (claim.MoneyState is CancellationStepState.Ready or CancellationStepState.Unknown)
             {
                 if (claim.PaidCurrency is null || string.IsNullOrWhiteSpace(claim.ChargeReference))
                     return await Release(claim.Id, token, "Order.CurrencyReconciliationRequired");
                 ct.ThrowIfCancellationRequested();
-                await Update(claim.Id, op => { op.BeginMoney(token); return true; }, ct);
-                PaymentResult? result = null;
+                bool lookup = claim.MoneyState == CancellationStepState.Unknown;
+                if (!lookup)
+                    await Update(claim.Id, op => { op.BeginMoney(token); return true; }, ct);
+                string key = $"cancel-{claim.Id:N}";
+                RefundProviderResult? result = null;
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -64,12 +76,18 @@ public sealed class PaidOrderCancellation(
                     {
                         // The adapter must honor its bounded cancellation token.
                         // Await its actual outcome: cancellation cannot undo money.
-                        result = await payment.RefundPaymentAsync(claim.ChargeReference, timeout.Token);
+                        result = lookup
+                            ? await payment.GetRefundStatusAsync(new GetRefundStatusRequest(claim.Id, key, null,
+                                claim.ChargeReference, claim.PaidAmount, claim.PaidCurrency), timeout.Token)
+                            : await payment.CreateRefundAsync(new CreateRefundProviderRequest(claim.Id, key,
+                                claim.ChargeReference, claim.PaidAmount, claim.PaidCurrency), timeout.Token);
                     }
-                    catch (Exception) { /* No legacy lookup or definitive decline evidence. */ }
+                    catch (Exception) { /* Retain Unknown for lookup. Never infer a refund from timeout. */ }
                 }
-                string? reference = result?.IsSuccess == true && !string.IsNullOrWhiteSpace(result.TransactionId)
-                    ? result.TransactionId : null;
+                string? reference = result?.Status == PaymentProviderStatus.Succeeded &&
+                    !string.IsNullOrWhiteSpace(result.ProviderRefundId) &&
+                    result.Amount == claim.PaidAmount && result.Currency == claim.PaidCurrency
+                    ? result.ProviderRefundId : null;
                 using var persistence = PersistenceTimeout();
                 try { await Update(claim.Id, op => { op.ObserveMoney(reference); return true; }, persistence.Token); }
                 catch
@@ -139,7 +157,7 @@ public sealed class PaidOrderCancellation(
         }
     }
 
-    private Task<Result<PaidCancellation>> Claim(Guid id, Guid? actor, bool admin, CancellationToken ct)
+    private Task<Result<PaidCancellation>> Claim(Guid id, Guid? actor, bool admin, bool allowUsedTickets, CancellationToken ct)
         => Phase(async (db, _) =>
         {
             EntityId<Order> orderId = new(id);
@@ -161,7 +179,10 @@ public sealed class PaidOrderCancellation(
             if (order.GoldCheckoutState is not (GoldCheckoutState.None or GoldCheckoutState.Completed) || order.GoldRecoveryAfter is not null)
                 return Reject("Order.GoldRecoveryRequired", "GOLD checkout recovery must finish first.");
             List<Ticket> tickets = await LockedTickets(db, id, ct);
-            if (tickets.Count == 0 || tickets.Any(x => x.SessionId != order.SessionId || x.TicketStatus != TicketStatus.Valid) ||
+            bool hasDisallowedTicketState = allowUsedTickets
+                ? tickets.Any(x => x.SessionId != order.SessionId || (x.TicketStatus != TicketStatus.Valid && x.TicketStatus != TicketStatus.Used))
+                : tickets.Any(x => x.SessionId != order.SessionId || x.TicketStatus != TicketStatus.Valid);
+            if (tickets.Count == 0 || hasDisallowedTicketState ||
                 order.PaidAmount < 0 || order.PointsUsed < 0 || order.TotalAmount - order.PointsUsed != order.PaidAmount ||
                 tickets.Sum(x => x.PriceSnapshot) != order.TotalAmount || order.PaidAmount > 0 && string.IsNullOrWhiteSpace(order.PaymentTransactionId))
                 return Reject("Order.InvalidState", "Paid source requires reconciliation.");
@@ -171,14 +192,18 @@ public sealed class PaidOrderCancellation(
                 return Reject("Order.GoldRecoveryRequired", "GOLD ticket ownership requires reconciliation.");
             Session? session = await db.Sessions.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == order.SessionId, ct);
             if (session is null) return Reject("Order.InvalidState", "Order session is unavailable.");
+            if (allowUsedTickets && session.Status is not (SessionStatus.Cancelled or SessionStatus.Interrupted))
+                return Reject("Order.InvalidState", "Incident refund for Used tickets requires a Cancelled or Interrupted session.");
             DateTime now = await Now(db, ct);
-            if (!admin && session.StartTime <= now.AddMinutes(10))
-                return Reject("Order.TooLate", "Cancellation is only allowed up to 10 minutes before the session starts.");
+            if (!admin && session.StartTime <= now.AddMinutes(OrdinaryCutoffMinutes))
+                return Reject("Order.TooLate", $"Cancellation is only allowed more than {OrdinaryCutoffMinutes} minutes before the session starts.");
             if (order.PaidAmount > 0 && order.PaidCurrency is null)
                 return Reject("Order.CurrencyReconciliationRequired", "Original charge currency requires authoritative reconciliation.");
             string snapshot = JsonSerializer.Serialize(new
             {
-                policy = "legacy-paid-cancellation-v1", session.StartTime, session.Status,
+                policy = allowUsedTickets ? "cinema-incident-refund-v1" : "legacy-paid-cancellation-v1",
+                allowUsedTickets,
+                session.StartTime, session.Status,
                 order.TotalAmount, order.PaidAmount, order.PaidCurrency, order.PaidAt, order.PointsUsed,
                 order.GoldCheckoutState, order.GoldTicketId, order.GoldUseConfirmed,
                 order.GoldOriginalTicketPrice, order.GoldOriginalTotal, order.GoldOriginalPaid,
@@ -191,7 +216,7 @@ public sealed class PaidOrderCancellation(
         }, ct);
 
     private Task<Result> Finalize(Guid id, Guid token, CancellationToken ct)
-        => Phase(async (db, dispatcher) =>
+        => PhaseWithOutbox(async (db, dispatcher, sendEndpointProvider) =>
         {
             PaidCancellation source = await db.PaidCancellations.AsNoTracking().SingleAsync(x => x.Id == id, ct);
             await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
@@ -203,21 +228,53 @@ public sealed class PaidOrderCancellation(
                 if (op.FinalizedAtUtc is not null) return Result.Success();
                 if (!op.Owns(token) || !op.CompensationComplete) return Fail("Order.CancellationReconciliationRequired", "Cancellation compensation is incomplete.");
                 using JsonDocument snapshot = JsonDocument.Parse(op.SourceSnapshot);
+                bool incidentPolicy = snapshot.RootElement.TryGetProperty("allowUsedTickets", out var allowProp) && allowProp.GetBoolean();
                 Guid[] originalTickets = snapshot.RootElement.GetProperty("tickets").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).Order().ToArray();
+                bool ticketStatesValid = incidentPolicy
+                    ? tickets.All(x => x.SessionId.Value == op.SessionId && (x.TicketStatus == TicketStatus.Valid || x.TicketStatus == TicketStatus.Used))
+                    : tickets.All(x => x.SessionId.Value == op.SessionId && x.TicketStatus == TicketStatus.Valid);
                 if (!MatchesOriginalSnapshot(order, tickets, snapshot.RootElement) ||
                     order.Status != OrderStatus.Paid || order.UserId != op.UserId || order.SessionId.Value != op.SessionId ||
                     order.PaidAmount != op.PaidAmount || order.PaidCurrency != op.PaidCurrency || order.PaidAt != op.PaidAtUtc ||
                     order.PaymentTransactionId != op.ChargeReference || order.PointsUsed != op.PointsUsed || order.GoldTicketId != op.GoldTicketId ||
                     !tickets.Select(x => x.Id.Value).Order().SequenceEqual(originalTickets) ||
-                    tickets.Any(x => x.SessionId.Value != op.SessionId || x.TicketStatus != TicketStatus.Valid) ||
+                    !ticketStatesValid ||
                     tickets.Sum(x => x.PriceSnapshot) != order.TotalAmount ||
                     tickets.Count(x => x.IsGoldUpgraded) != (op.GoldTicketId is null ? 0 : 1) ||
                     op.GoldTicketId is not null && !tickets.Any(x => x.Id.Value == op.GoldTicketId && x.IsGoldUpgraded) ||
                     await db.RefundOperations.AnyAsync(x => x.OrderId == op.OrderId, ct))
                     return Fail("Order.CancellationReconciliationRequired", "Claimed source changed; reconciliation required.");
                 order.MarkAsCancelled();
-                foreach (Ticket ticket in tickets) ticket.MarkAsRefunded();
-                op.FinalizeCancellation(token, await Now(db, ct));
+                foreach (Ticket ticket in tickets)
+                {
+                    if (incidentPolicy) ticket.MarkAsRefundedForSessionIncident();
+                    else ticket.MarkAsRefunded();
+                }
+                DateTime finalizedAt = await Now(db, ct);
+                // S5 #27: pre-start refund on a SoldOut session reopens sales.
+                Session? sessionEntity = await db.Sessions.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == order.SessionId, ct);
+                sessionEntity?.ReopenSalesIfBeforeStart(finalizedAt);
+                op.FinalizeCancellation(token, finalizedAt);
+                if (sendEndpointProvider is not null)
+                {
+                    var endpoint = await sendEndpointProvider.GetSendEndpoint(
+                        new Uri("queue:loyalty_ticket_purchased"));
+                    await endpoint.Send(
+                        new NestJsRefundConfirmedEvent(
+                            "RefundConfirmed",
+                            new RefundConfirmedV1(
+                                SchemaVersion: 1,
+                                EventId: op.Id,
+                                RefundOperationId: op.Id,
+                                OrderId: op.OrderId.Value,
+                                PurchaseId: op.OrderId.Value,
+                                UserId: op.UserId,
+                                SessionId: op.SessionId,
+                                PaidAmount: op.PaidAmount,
+                                Currency: op.PaidAmount > 0m ? op.PaidCurrency : null,
+                                ConfirmedAtUtc: finalizedAt)),
+                        ct);
+                }
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             }
             if (dispatcher is not null) await dispatcher.DispatchAfterCommitAsync(ct);
@@ -259,12 +316,16 @@ public sealed class PaidOrderCancellation(
         return Fail(code, "Cancellation compensation requires recovery or reconciliation.");
     }
     private async Task<T> Phase<T>(Func<ApplicationDbContext, IPostCommitDomainEventDispatcher?, Task<T>> action, CancellationToken ct)
+        => await PhaseWithOutbox((db, dispatcher, _) => action(db, dispatcher), ct);
+
+    private async Task<T> PhaseWithOutbox<T>(Func<ApplicationDbContext, IPostCommitDomainEventDispatcher?, ISendEndpointProvider?, Task<T>> action, CancellationToken ct)
     {
         if (ExecutionStrategy.Current is { RetriesOnFailure: true }) throw new InvalidOperationException("Paid cancellation cannot run in a retried callback.");
         await using AsyncServiceScope scope = scopes.CreateAsyncScope();
         ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         IPostCommitDomainEventDispatcher? dispatcher = scope.ServiceProvider.GetService<IPostCommitDomainEventDispatcher>();
-        return await new PhaseStrategy(db).ExecuteAsync(() => action(db, dispatcher));
+        ISendEndpointProvider? sendEndpointProvider = scope.ServiceProvider.GetService<ISendEndpointProvider>();
+        return await new PhaseStrategy(db).ExecuteAsync(() => action(db, dispatcher, sendEndpointProvider));
     }
     private static async Task LockSource(ApplicationDbContext db, Guid session, Guid order, CancellationToken ct)
     {

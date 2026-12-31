@@ -23,7 +23,7 @@ public sealed class SessionCompletionJob(IServiceScopeFactory scopes, ILogger<Se
             ApplicationDbContext db = read.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             // Stable statement cutoff and keyset; no OFFSET, no dependence on Hall.IsActive.
             var candidates = await db.Sessions.FromSqlInterpolated($"""
-                SELECT * FROM sessions WHERE end_time <= statement_timestamp() AND status IN (0,1,2)
+                SELECT * FROM sessions WHERE end_time <= statement_timestamp() AND status IN (0,1,2,5)
                 AND ({lastEnd}::timestamptz IS NULL OR (end_time,id) > ({lastEnd}::timestamptz,{lastId}))
                 ORDER BY end_time,id LIMIT 50
                 """).IgnoreQueryFilters().AsNoTracking().ToListAsync(ct);

@@ -13,5 +13,10 @@ public record UpdateMovieDetailsCommand(
     IReadOnlyList<Guid>? GenreIds = null,
     string? AgeRestriction = null,
     bool SetAgeRestriction = false,
-    IReadOnlyList<ManualCastMember>? Cast = null
+    IReadOnlyList<ManualCastMember>? Cast = null,
+    IReadOnlyList<Guid>? CountryIds = null,
+    Guid? OriginalLanguageId = null,
+    bool SetOriginalLanguage = false,
+    string? OriginalTitle = null,
+    bool SetOriginalTitle = false
 ) : IRequest<Result<Guid>>;

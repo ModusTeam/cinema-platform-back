@@ -18,5 +18,8 @@ public record CreateMovieCommand(
     MovieImageReference? Poster = null,
     MovieImageReference? Backdrop = null,
     string? TrailerUrl = null,
-    IReadOnlyList<ManualCastMember>? Cast = null
+    IReadOnlyList<ManualCastMember>? Cast = null,
+    IReadOnlyList<Guid>? CountryIds = null,
+    Guid? OriginalLanguageId = null,
+    string? OriginalTitle = null
 ) : IRequest<Result<Guid>>;

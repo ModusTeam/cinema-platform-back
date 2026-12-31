@@ -4,6 +4,7 @@ using Cinema.Scheduling.Infrastructure.Persistence.Configurations;
 using Cinema.Orders.Infrastructure.Persistence.Configurations;
 using Cinema.Tickets.Infrastructure.Persistence.Configurations;
 using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Common.Notifications;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Common;
 using Cinema.Infrastructure.Persistence.Converters;
@@ -21,6 +22,12 @@ public partial class ApplicationDbContext(DbContextOptions<ApplicationDbContext>
     public DbSet<Movie> Movies { get; init; }
     public DbSet<MovieGenre> MovieGenres { get; init; }
     public DbSet<Genre> Genres { get; init; }
+    public DbSet<Country> Countries { get; init; }
+    public DbSet<MovieCountry> MovieCountries { get; init; }
+    public DbSet<Language> Languages { get; init; }
+    public DbSet<CinemaVenue> Cinemas { get; init; }
+    public DbSet<UserCinemaAssignment> UserCinemaAssignments { get; init; }
+    public DbSet<StaffAuditLog> StaffAuditLogs { get; init; }
     public DbSet<Hall> Halls { get; init; }
     public DbSet<HallTechnology> HallTechnologies { get; init; }
     public DbSet<Technology> Technologies { get; init; }
@@ -28,11 +35,16 @@ public partial class ApplicationDbContext(DbContextOptions<ApplicationDbContext>
     public DbSet<SeatType> SeatTypes { get; init; }
     public DbSet<RefreshToken> RefreshTokens { get; init; }
     public DbSet<Session> Sessions { get; init; }
+    public DbSet<SessionIncident> SessionIncidents { get; init; }
     public DbSet<Pricing> Pricings { get; init; }
     public DbSet<PricingItem> PricingItems { get; init; }
     public DbSet<Order> Orders { get; init; }
+    public DbSet<CheckoutAttempt> CheckoutAttempts { get; init; }
+    public DbSet<CheckoutQuote> CheckoutQuotes { get; init; }
+    public DbSet<ReservationReceipt> ReservationReceipts { get; init; }
     public DbSet<RefundOperation> RefundOperations { get; init; }
     public DbSet<PaidCancellation> PaidCancellations { get; init; }
+    public DbSet<NotificationDelivery> NotificationDeliveries { get; init; }
     public DbSet<Ticket> Tickets { get; init; }
     public DbSet<SeatLock> SeatLocks { get; init; }
 

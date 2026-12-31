@@ -19,20 +19,38 @@ public class GoldUpgradePricingService(
         IReadOnlyCollection<GoldUpgradeTicketPrice> tickets,
         CancellationToken ct = default)
     {
-        var standardSeatType = await context.SeatTypes
-            .AsNoTracking()
-            .FirstOrDefaultAsync(st => st.Name.ToUpper() == StandardSeatTypeName, ct);
+        var snapshotBasePrices = tickets
+            .Where(t => t.StandardPriceSnapshot.HasValue && t.StandardPriceSnapshot.Value > 0m)
+            .Select(t => t.StandardPriceSnapshot!.Value)
+            .Distinct()
+            .ToList();
 
-        var basePriceResult = ResolveBasePrice(session, standardSeatType);
+        Result<decimal> basePriceResult;
+        if (snapshotBasePrices.Count == 1)
+        {
+            // S4 #30-31: preserve the frozen Standard comparison base captured at reservation time.
+            basePriceResult = Result.Success(snapshotBasePrices[0]);
+        }
+        else
+        {
+            var standardSeatType = await context.SeatTypes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(st => st.Name.ToUpper() == StandardSeatTypeName, ct);
+
+            basePriceResult = ResolveBasePrice(session, standardSeatType);
+        }
+
         if (basePriceResult.IsFailure)
         {
             return Result.Failure<GoldUpgradePricingQuote>(basePriceResult.Error);
         }
 
         var basePrice = basePriceResult.Value;
+        // S4 #18-19: largest positive difference over Standard, deterministic SeatId tie-break.
         var ticketToUpgrade = tickets
             .Where(t => t.Price > basePrice)
-            .OrderByDescending(t => t.Price)
+            .OrderByDescending(t => t.Price - basePrice)
+            .ThenBy(t => t.SeatId)
             .FirstOrDefault();
 
         if (ticketToUpgrade is null)
@@ -50,7 +68,7 @@ public class GoldUpgradePricingService(
         return Result.Success(new GoldUpgradePricingQuote(
             true,
             basePrice,
-            ticketToUpgrade.Price - basePrice,
+            decimal.Round(ticketToUpgrade.Price - basePrice, 2, MidpointRounding.AwayFromZero),
             ticketToUpgrade.SeatId,
             ticketToUpgrade.Price,
             basePrice,
@@ -59,55 +77,57 @@ public class GoldUpgradePricingService(
 
     private Result<decimal> ResolveBasePrice(Session session, SeatType? standardSeatType)
     {
-        if (session.Pricing is null)
+        // S4 #22: without a valid Standard price, GOLD upgrade is unavailable (no fallback to cheapest other category).
+        if (session.Pricing is null || standardSeatType is null)
         {
             return Result.Failure<decimal>(new Error(
                 "Order.StandardPriceNotFound",
-                "Could not determine base seat price for the GOLD upgrade."));
+                "Standard seat price is not configured for this session; GOLD upgrade is unavailable."));
         }
 
-        if (standardSeatType is not null)
-        {
-            var standardPrice = TryCalculatePrice(session.Pricing, standardSeatType.Id, session.StartTime);
-            if (standardPrice.HasValue)
-            {
-                return Result.Success(standardPrice.Value);
-            }
-        }
+        var standardPrice = TryCalculateStandardPrice(session, standardSeatType.Id);
+        if (standardPrice.IsFailure)
+            return standardPrice;
 
-        var fallbackPrices = session.Pricing.PricingItems?
-            .Select(item => TryCalculatePrice(session.Pricing, item.SeatTypeId, session.StartTime))
-            .Where(price => price.HasValue)
-            .Select(price => price!.Value)
-            .ToList() ?? [];
-
-        if (fallbackPrices.Count == 0)
+        if (standardPrice.Value <= 0m)
         {
             return Result.Failure<decimal>(new Error(
                 "Order.StandardPriceNotFound",
-                "Could not determine base seat price for the GOLD upgrade."));
+                "Standard seat price is invalid; GOLD upgrade is unavailable."));
         }
 
-        var fallbackPrice = fallbackPrices.Min();
-        if (fallbackPrice <= 0)
-        {
-            return Result.Failure<decimal>(new Error(
-                "Order.StandardPriceNotFound",
-                "Could not determine base seat price for the GOLD upgrade."));
-        }
-
-        return Result.Success(fallbackPrice);
+        return Result.Success(standardPrice.Value);
     }
 
-    private decimal? TryCalculatePrice(Pricing pricing, EntityId<SeatType> seatTypeId, DateTime sessionStartTime)
+    private Result<decimal> TryCalculateStandardPrice(Session session, EntityId<SeatType> standardSeatTypeId)
     {
         try
         {
-            return priceCalculator.CalculatePrice(pricing, seatTypeId, sessionStartTime);
+            if (priceCalculator is IS4PriceCalculator s4)
+            {
+                var breakdown = s4.CalculateTicketPrice(
+                    session.Pricing!,
+                    standardSeatTypeId,
+                    session.StartTime,
+                    session.FormatTechnology?.Name,
+                    session.EventType,
+                    session.Hall?.Cinema?.TimeZone);
+                return Result.Success(breakdown.TotalPrice);
+            }
+
+            return Result.Success(priceCalculator.CalculatePrice(session.Pricing!, standardSeatTypeId, session.StartTime));
+        }
+        catch (PricingConflictException)
+        {
+            return Result.Failure<decimal>(new Error(
+                "Pricing.Conflict",
+                "Conflicting Standard tariff rules prevent GOLD upgrade calculation."));
         }
         catch (PriceNotConfiguredException)
         {
-            return null;
+            return Result.Failure<decimal>(new Error(
+                "Order.StandardPriceNotFound",
+                "Standard seat price is not configured for this session; GOLD upgrade is unavailable."));
         }
     }
 }

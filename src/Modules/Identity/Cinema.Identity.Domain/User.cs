@@ -7,16 +7,22 @@ public class User : IdentityUser<Guid>
     public string? FirstName { get; set; }
     public string? LastName { get; set; }
     public DateTime? DateOfBirth { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public bool IsActive { get; set; } = true;
     public DateTime? RegisteredAtUtc { get; private set; }
     public DateTime? DobFirstSetAtUtc { get; private set; }
     public int CustomerFactsRevision { get; private set; }
+
+    public void SetActive(bool isActive) => IsActive = isActive;
 
     // The accepted operation's instant becomes authoritative only on commit.
     public void RecordRegistration(DateTime occurredAtUtc)
     {
         if (CustomerFactsRevision != 0 || RegisteredAtUtc.HasValue || DateOfBirth.HasValue || DobFirstSetAtUtc.HasValue)
             throw new InvalidOperationException("Registration facts already initialized");
-        RegisteredAtUtc = MillisecondInstant(occurredAtUtc);
+        var instant = MillisecondInstant(occurredAtUtc);
+        RegisteredAtUtc = instant;
+        CreatedAt = instant;
         CustomerFactsRevision = 1;
     }
 

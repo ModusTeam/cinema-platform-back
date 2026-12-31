@@ -17,13 +17,26 @@ public class Ticket
 
     public EntityId<Seat> SeatId { get; private set; }
     public Seat? Seat { get; private set; }
+    public string? SeatClassSnapshot { get; private set; }
+
+    // S4 tariff breakdown snapshots frozen at reservation time (D3 nullable for legacy tickets).
+    public decimal? BasePriceSnapshot { get; private set; }
+    public decimal? FormatSurchargeSnapshot { get; private set; }
+    public decimal? EventSurchargeSnapshot { get; private set; }
+    public decimal? StandardPriceSnapshot { get; private set; }
+    public int? PricingVersionSnapshot { get; private set; }
+
+    // S5.1 entry evidence preserved across cinema-initiated incident refunds (D3 additive).
+    public DateTime? UsedAtUtc { get; private set; }
+    public bool WasUsedBeforeRefund { get; private set; }
     
     private Ticket(EntityId<Ticket> id,
         decimal priceSnapshot,
         TicketStatus ticketStatus,
         EntityId<Order> orderId,
         EntityId<Session> sessionId,
-        EntityId<Seat> seatId)
+        EntityId<Seat> seatId,
+        string? seatClassSnapshot = null)
     {
         Id = id;
         PriceSnapshot = priceSnapshot;
@@ -31,6 +44,7 @@ public class Ticket
         OrderId = orderId;
         SessionId = sessionId;
         SeatId = seatId;
+        SeatClassSnapshot = seatClassSnapshot;
     }
 
     public static Ticket New(
@@ -39,14 +53,16 @@ public class Ticket
         TicketStatus ticketStatus,
         EntityId<Order> orderId,
         EntityId<Session> sessionId,
-        EntityId<Seat> seatId) => new(id, priceSnapshot, ticketStatus, orderId, sessionId, seatId);
+        EntityId<Seat> seatId,
+        string? seatClassSnapshot = null) => new(id, priceSnapshot, ticketStatus, orderId, sessionId, seatId, seatClassSnapshot);
 
     public static Ticket Reserve(
         EntityId<Ticket> id,
         decimal priceSnapshot,
         EntityId<Order> orderId,
         EntityId<Session> sessionId,
-        EntityId<Seat> seatId) => new(id, priceSnapshot, TicketStatus.Reserved, orderId, sessionId, seatId);
+        EntityId<Seat> seatId,
+        string? seatClassSnapshot = null) => new(id, priceSnapshot, TicketStatus.Reserved, orderId, sessionId, seatId, seatClassSnapshot);
 
     public void ConfirmPurchase(Order order)
     {
@@ -82,12 +98,36 @@ public class Ticket
         TicketStatus = TicketStatus.Refunded;
     }
 
-    public void MarkAsUsed()
+    /// <summary>
+    /// S5.1: Cinema-initiated cancellation / emergency interruption refund.
+    /// Allows refunding Valid or Used tickets while preserving entry evidence without ever reverting Used to Valid.
+    /// </summary>
+    public void MarkAsRefundedForSessionIncident()
+    {
+        if (TicketStatus == TicketStatus.Refunded)
+            return;
+        if (TicketStatus == TicketStatus.Used)
+        {
+            WasUsedBeforeRefund = true;
+            UsedAtUtc ??= DateTime.UtcNow;
+            TicketStatus = TicketStatus.Refunded;
+            return;
+        }
+        if (TicketStatus != TicketStatus.Valid)
+            throw new DomainException($"Cannot refund a ticket in {TicketStatus} status during session incident.");
+
+        TicketStatus = TicketStatus.Refunded;
+    }
+
+    public void MarkAsUsed() => MarkAsUsed(null);
+
+    public void MarkAsUsed(DateTime? usedAtUtc)
     {
         if (TicketStatus != TicketStatus.Valid)
             throw new DomainException($"Cannot use ticket. Current status: {TicketStatus}");
             
         TicketStatus = TicketStatus.Used;
+        UsedAtUtc ??= usedAtUtc ?? DateTime.UtcNow;
     }
 
     public bool IsGoldUpgraded { get; private set; }
@@ -107,5 +147,21 @@ public class Ticket
 
         PriceSnapshot = standardPrice;
         IsGoldUpgraded = true;
+    }
+
+    public void SetPricingBreakdown(
+        decimal basePrice,
+        decimal formatSurcharge,
+        decimal eventSurcharge,
+        decimal? standardPrice,
+        int pricingVersion)
+    {
+        BasePriceSnapshot = decimal.Round(basePrice, 2, MidpointRounding.AwayFromZero);
+        FormatSurchargeSnapshot = decimal.Round(formatSurcharge, 2, MidpointRounding.AwayFromZero);
+        EventSurchargeSnapshot = decimal.Round(eventSurcharge, 2, MidpointRounding.AwayFromZero);
+        StandardPriceSnapshot = standardPrice.HasValue
+            ? decimal.Round(standardPrice.Value, 2, MidpointRounding.AwayFromZero)
+            : null;
+        PricingVersionSnapshot = pricingVersion;
     }
 }

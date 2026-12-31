@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -26,7 +26,7 @@ const seatId = fixture.order.seat_id;
 const jwt = JSON.parse(required('E2E_TEST_JWT_SETTINGS'));
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({
-  sub: userId, iss: jwt.issuer, aud: jwt.audience, exp: Math.floor(Date.now() / 1000) + 300,
+  sub: userId, role: 'User', iss: jwt.issuer, aud: jwt.audience, exp: Math.floor(Date.now() / 1000) + 300,
 });
 const token = unsigned + '.' + createHmac('sha256', jwt.secret).update(unsigned).digest('base64url');
 const pool = new Pool({ connectionString: databaseUrl.toString() });
@@ -45,9 +45,9 @@ async function availability(id, available) {
   assert.equal(seat.isLocked, false);
   return { seat, age: response.headers.get('age') };
 }
-async function post(path, body) {
+async function post(path, body, key = randomUUID()) {
   return fetch(api + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'Idempotency-Key': key },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
   });
 }
@@ -82,17 +82,47 @@ try {
   const released = await availability(seatId, true);
 
   const paidOrder = await reserve();
-  const payment = await post('/api/orders/' + paidOrder + '/checkout', {
-    paymentToken: 'local-success-token', useLoyaltyPoints: false, applyGoldUpgrade: false,
+  const options = { useLoyaltyPoints: false, applyGoldUpgrade: false };
+  const preview = await post('/api/orders/checkout-preview', {
+    sessionId, seatIds: [seatId], orderId: paidOrder, ...options,
   });
+  assert.equal(preview.status, 200);
+  const { quoteId } = await preview.json();
+  assert.ok(quoteId);
+  const path = '/api/orders/' + paidOrder + '/checkout';
+  const request = { ...options, paymentToken: 'local-success-token', quoteId };
+  const key = randomUUID();
+  const payment = await post(path, request, key);
   assert.equal(payment.status, 200);
   assert.equal(await payment.json(), paidOrder);
+  const replay = await post(path, request, key);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.json(), paidOrder);
+  for (const change of [{ quoteId: randomUUID() }, { applyGoldUpgrade: true }]) {
+    const conflict = await post(path, { ...request, ...change }, key);
+    assert.equal(conflict.status, 409);
+    assert.equal((await conflict.json()).code, 'Order.IdempotencyConflict');
+  }
   await state(paidOrder, 1, 0); // Paid / Valid
   const paid = await availability(seatId, false);
 
-  await state(uncertain.orderId, 5, 3); // PaymentOutcomeUnknown / Reserved
-  const uncertainSeat = await pool.query('SELECT seat_id FROM tickets WHERE order_id=$1', [uncertain.orderId]);
-  const unknown = await availability(uncertainSeat.rows[0].seat_id, false);
+  // The checkout probe holds the confirmation fault through its Unknown assertions.
+  // After restart the recovery worker may already have committed the original payment.
+  assert.deepEqual(uncertain.state, [{status: 5, ticket_status: 3}]);
+  const current = await pool.query(`SELECT o.status, t.ticket_status, t.seat_id,
+    (SELECT count(*) FROM checkout_attempts a WHERE a.order_id=o.id AND a.payment_state=2
+      AND a.provider_payment_id IS NOT NULL AND a.amount_to_pay=o.paid_amount)::int AS confirmed
+    FROM orders o JOIN tickets t ON t.order_id=o.id WHERE o.id=$1 AND o.session_id=$2`, [uncertain.orderId, sessionId]);
+  assert.equal(current.rowCount, 1);
+  const observed = current.rows[0];
+  if (observed.status === 5) assert.equal(observed.ticket_status, 3);
+  else {
+    assert.equal(observed.status, 1);
+    assert.equal(observed.ticket_status, 0);
+    assert.equal(observed.confirmed, 1);
+  }
+  const unknown = await availability(observed.seat_id, false);
+  unknown.orderStatus = observed.status;
   evidence.push({ scenario: 'anonymous-seat-transitions', seatUrl, before, reserved, released, paid, unknown, releasedOrder, paidOrder });
   writeFileSync(evidenceFile, JSON.stringify(evidence, null, 2));
   console.log('PASS anonymous same-URL seat transitions: available -> reserved -> released; paid and unknown remain unavailable; PostgreSQL states and resale rejection match');

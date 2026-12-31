@@ -3,6 +3,8 @@ using Cinema.Application.Common.Interfaces;
 using Cinema.Application.Common.Settings;
 using Cinema.Application.Orders.IntegrationEvents;
 using Cinema.Domain.Events;
+using Cinema.Domain.Entities;
+using System.Text.Json;
 using MassTransit;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -39,10 +41,36 @@ public class OrderPaidIntegrationEventHandler(
 
         var movieTitle  = session?.Movie?.Title ?? "Unknown Movie";
         var sessionDate = session?.StartTime    ?? paidAt;
-        var eventType   = session?.EventType    ?? "STANDARD";
+        var eventType = session?.EventType ?? "STANDARD";
+        var reward = await context.CheckoutAttempts.AsNoTracking()
+            .Where(a => a.OrderId == order.Id && a.RewardSnapshotId != null &&
+                a.PaymentState == CheckoutPaymentState.Succeeded && !a.IssuanceBlocked)
+            .Select(a => new { a.RewardSnapshotId, a.RewardSnapshotJson })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (reward is not null)
+        {
+            using var json = JsonDocument.Parse(reward.RewardSnapshotJson
+                ?? throw new InvalidOperationException("Missing reward preparation."));
+            eventType = json.RootElement.GetProperty("request").GetProperty("EventType").GetString()
+                ?? throw new InvalidOperationException("Missing frozen event type.");
+        }
         string email = user?.Email ?? string.Empty;
         string downloadUrl = string.IsNullOrEmpty(email) ? string.Empty : BuildDownloadUrl(order.Id.Value);
         string userName = user is null ? string.Empty : $"{user.FirstName} {user.LastName}".Trim();
+
+        var orderTickets = await context.Tickets
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(t => t.OrderId == order.Id)
+            .Select(t => t.SeatClassSnapshot)
+            .ToListAsync(cancellationToken);
+
+        int? ticketCount = orderTickets.Count > 0 && orderTickets.All(name => !string.IsNullOrWhiteSpace(name))
+            ? orderTickets.Count : null;
+        int? vipTicketCount = ticketCount.HasValue
+            ? orderTickets.Count(t => string.Equals(t, "VIP", StringComparison.OrdinalIgnoreCase))
+            : null;
+        int schemaVersion = ticketCount.HasValue ? 2 : 1;
 
         try
         {
@@ -63,28 +91,32 @@ public class OrderPaidIntegrationEventHandler(
             var endpoint = await sendEndpointProvider.GetSendEndpoint(
                 new Uri("queue:loyalty_ticket_purchased"));
 
-            logger.LogInformation("Sending NestJsTicketPurchasedEvent for Order {OrderId} to loyalty_ticket_purchased", order.Id);
+            logger.LogInformation("Sending NestJsTicketPurchasedEvent (v{SchemaVersion}) for Order {OrderId} to loyalty_ticket_purchased", schemaVersion, order.Id);
 
             await endpoint.Send(
                 new NestJsTicketPurchasedEvent("TicketPurchased", new NestJsTicketPurchasedDto(
-                    EventId:     order.Id.Value,
-                    UserId:      order.UserId,
-                    OrderId:     order.Id.Value,
-                    TotalAmount: (double)order.TotalAmount,
-                    TicketAmount:(double)order.TotalAmount,
-                    FoodAmount:  0.0,
-                    EventType:   eventType,
-                    PurchasedAt: paidAt,
-                    UserEmail:   email,
-                    UserName:    userName,
-                    MovieTitle:  movieTitle,
-                    SessionDate: sessionDate,
-                    DownloadUrl: downloadUrl,
-                    PaidAmount:  (double)order.PaidAmount,
-                    PointsUsed:  order.PointsUsed,
-                    TotalPrice:  (double)order.TotalAmount,
-                    SessionId:   order.SessionId.Value,
-                    PaidAt:      paidAt)),
+                    EventId:        order.Id.Value,
+                    UserId:         order.UserId,
+                    OrderId:        order.Id.Value,
+                    TotalAmount:    (double)order.TotalAmount,
+                    TicketAmount:   (double)order.TotalAmount,
+                    FoodAmount:     0.0,
+                    EventType:      eventType,
+                    PurchasedAt:    paidAt,
+                    UserEmail:      email,
+                    UserName:       userName,
+                    MovieTitle:     movieTitle,
+                    SessionDate:    sessionDate,
+                    DownloadUrl:    downloadUrl,
+                    PaidAmount:     (double)order.PaidAmount,
+                    PointsUsed:     order.PointsUsed,
+                    TotalPrice:     (double)order.TotalAmount,
+                    SessionId:      order.SessionId.Value,
+                    PaidAt:         paidAt,
+                    TicketCount:    ticketCount,
+                    VipTicketCount: vipTicketCount,
+                    SchemaVersion:  schemaVersion,
+                    RewardSnapshotId: reward?.RewardSnapshotId)),
                 cancellationToken);
 
             logger.LogInformation("Order {OrderId} published to RabbitMQ.", order.Id);

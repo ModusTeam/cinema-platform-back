@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Constants;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Shared;
 using MediatR;
@@ -28,6 +29,18 @@ public class GetLoyaltyProfileQueryHandler(
         var userId = currentUser.UserId;
         if (userId == null)
             return Result.Failure<LoyaltyProfileVm>(new Error("Auth.Required", "User not authenticated"));
+
+        // S6 #10 / T038: pure service accounts do not have a customer loyalty profile.
+        bool hasStaffRole = currentUser.IsInRole(Roles.Admin)
+            || currentUser.IsInRole(Roles.Manager)
+            || currentUser.IsInRole(Roles.Support)
+            || currentUser.IsInRole(Roles.Controller);
+        if (hasStaffRole && !currentUser.IsInRole(Roles.User))
+        {
+            return Result.Failure<LoyaltyProfileVm>(new Error(
+                "Loyalty.StaffAccountNoProfile",
+                "Pure service accounts do not have a customer loyalty profile."));
+        }
 
         var profile = await loyaltyService.GetUserLoyaltyProfileAsync(userId.Value, ct);
 

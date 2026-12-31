@@ -1,5 +1,7 @@
+using System.Text.Json.Serialization;
 using Cinema.Application.Sessions.Commands.CancelSession;
 using Cinema.Application.Sessions.Commands.CreateSession;
+using Cinema.Application.Sessions.Commands.Lifecycle;
 using Cinema.Application.Sessions.Commands.RescheduleSession;
 using Cinema.Application.Sessions.Dtos;
 using Cinema.Application.Sessions.Queries.GetSessionById;
@@ -34,7 +36,7 @@ public class SessionsController : ApiController
         return HandleResult(await Mediator.Send(new GetSessionByIdQuery(id)));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost]
     public async Task<IActionResult> Create(CreateSessionCommand command)
     {
@@ -45,7 +47,7 @@ public class SessionsController : ApiController
         return CreatedAtAction(nameof(GetById), new { id = result.Value }, result.Value);
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}/reschedule")]
     public async Task<IActionResult> Reschedule(Guid id, [FromBody] RescheduleSessionCommand command)
     {
@@ -53,11 +55,54 @@ public class SessionsController : ApiController
         return HandleResult(await Mediator.Send(command));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Cancel(Guid id)
     {
         return HandleResult(await Mediator.Send(new CancelSessionCommand(id)));
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("{id:guid}/start")]
+    public async Task<IActionResult> Start(Guid id)
+    {
+        return HandleResult(await Mediator.Send(new StartSessionCommand(id)));
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("{id:guid}/interrupt")]
+    public async Task<IActionResult> Interrupt(Guid id, [FromBody] InterruptSessionRequest request)
+    {
+        return HandleResult(await Mediator.Send(new InterruptSessionCommand(id, request.Reason)));
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("{id:guid}/resume")]
+    public async Task<IActionResult> Resume(Guid id, [FromBody] ResumeSessionRequest request)
+    {
+        return HandleResult(await Mediator.Send(new ResumeSessionCommand(id, request.DelayMinutes, request.Note)));
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("{id:guid}/cancel-emergency")]
+    public async Task<IActionResult> CancelEmergency(Guid id, [FromBody] CancelEmergencySessionRequest? request = null)
+    {
+        return HandleResult(await Mediator.Send(new FinalizeInterruptedSessionCommand(id, request?.Reason)));
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("{id:guid}/cancel-cinema")]
+    public async Task<IActionResult> CancelByCinema(Guid id, [FromBody] CancelEmergencySessionRequest request)
+    {
+        return HandleResult(await Mediator.Send(new CancelSessionWithBulkRefundCommand(
+            id, string.IsNullOrWhiteSpace(request.Reason) ? "Cinema-initiated session cancellation" : request.Reason!)));
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPut("{id:guid}/sales-window")]
+    public async Task<IActionResult> UpdateSalesWindow(Guid id, [FromBody] UpdateSalesWindowRequest request)
+    {
+        return HandleResult(await Mediator.Send(new UpdateSessionSalesWindowCommand(id, request.SalesOpenAtUtc)));
     }
     
     [HttpGet("{id}/seats")]
@@ -70,3 +115,8 @@ public class SessionsController : ApiController
         return HandleResult(result);
     }
 }
+
+public sealed record InterruptSessionRequest(string Reason);
+public sealed record ResumeSessionRequest([property: JsonRequired] int DelayMinutes, string? Note = null);
+public sealed record CancelEmergencySessionRequest(string? Reason = null);
+public sealed record UpdateSalesWindowRequest([property: JsonRequired] DateTime SalesOpenAtUtc);

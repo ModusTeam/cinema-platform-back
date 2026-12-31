@@ -1,3 +1,4 @@
+using Cinema.Application.Common.Constants;
 using Cinema.Application.Common.Interfaces;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
@@ -10,17 +11,38 @@ namespace Cinema.Application.Halls.Commands.CreateHall;
 
 public class CreateHallCommandHandler(
     IApplicationDbContext context,
-    SeatLayoutService layoutService)
+    SeatLayoutService layoutService,
+    ICurrentUserService? currentUser = null,
+    ICinemaAccessService? cinemaAccess = null)
     : IRequestHandler<CreateHallCommand, Result<Guid>>
 {
     public async Task<Result<Guid>> Handle(CreateHallCommand request, CancellationToken cancellationToken)
     {
+        var trimmedName = request.Name.Trim();
+        EntityId<CinemaVenue>? cinemaId = null;
+        if (request.CinemaId.HasValue)
+        {
+            if (request.CinemaId.Value == Guid.Empty)
+                return Result.Failure<Guid>(new Error("Cinema.NotFound", "Cinema ID cannot be empty."));
+            cinemaId = new EntityId<CinemaVenue>(request.CinemaId.Value);
+            var cinemaActive = await context.Cinemas.AnyAsync(c => c.Id == cinemaId.Value && c.IsActive, cancellationToken);
+            if (!cinemaActive)
+                return Result.Failure<Guid>(new Error("Cinema.NotFound", "Cinema not found or inactive."));
+
+            if (currentUser is not null && cinemaAccess is not null && !currentUser.IsInRole(Roles.Admin))
+            {
+                if (!await cinemaAccess.CanAccessCinemaAsync(currentUser.UserId, false, cinemaId, cancellationToken))
+                    return Result.Failure<Guid>(new Error("Auth.ForbiddenCinema", "Manager is not assigned to this cinema."));
+            }
+        }
+
+        // S3 #7: hall name uniqueness is scoped to the cinema (or legacy unattached halls when CinemaId is null).
         var nameExists = await context.Halls
-            .AnyAsync(h => h.Name == request.Name && h.IsActive, cancellationToken);
+            .AnyAsync(h => h.CinemaId == cinemaId && h.Name == trimmedName && h.IsActive, cancellationToken);
             
         if (nameExists)
         {
-            return Result.Failure<Guid>(new Error("Hall.NameExists", $"Hall with name '{request.Name}' already exists."));
+            return Result.Failure<Guid>(new Error("Hall.NameExists", $"Hall with name '{trimmedName}' already exists in this cinema."));
         }
         
         var seatTypeId = new EntityId<SeatType>(request.SeatTypeId);
@@ -47,7 +69,7 @@ public class CreateHallCommandHandler(
         }
 
         var hallId = new EntityId<Hall>(Guid.NewGuid());
-        var hall = Hall.Create(hallId, request.Name);
+        var hall = Hall.Create(hallId, trimmedName, cinemaId);
         
         var seats = request.Seats is null
             ? layoutService.GenerateRectangularGrid(request.Rows, request.SeatsPerRow, hallId, seatTypeId)

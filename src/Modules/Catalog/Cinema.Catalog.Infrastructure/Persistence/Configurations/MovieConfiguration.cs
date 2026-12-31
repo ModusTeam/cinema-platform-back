@@ -17,6 +17,7 @@ public class MovieConfiguration : IEntityTypeConfiguration<Movie>
         builder.HasIndex(x => x.ExternalId).IsUnique().HasFilter("external_id IS NOT NULL");
 
         builder.Property(x => x.Title).IsRequired().HasMaxLength(200);
+        builder.Property(x => x.OriginalTitle).IsRequired(false).HasMaxLength(200);
         builder.Property(x => x.Description).IsRequired(false).HasMaxLength(2000);
         builder.Property(x => x.DurationMinutes).IsRequired();
         builder.Property(x => x.ReleaseYear).IsRequired();
@@ -28,6 +29,15 @@ public class MovieConfiguration : IEntityTypeConfiguration<Movie>
         builder.Property(x => x.BackdropPublicId).IsRequired(false).HasMaxLength(255);
         builder.Property(x => x.TrailerUrl).IsRequired(false).HasMaxLength(500);
         builder.Property(x => x.AgeRestriction).IsRequired(false).HasMaxLength(10);
+
+        builder.Property(x => x.OriginalLanguageId)
+            .HasConversion(
+                x => x.HasValue ? x.Value.Value : (Guid?)null,
+                x => x.HasValue ? new EntityId<Language>(x.Value) : null);
+        builder.HasOne(x => x.OriginalLanguage)
+            .WithMany()
+            .HasForeignKey(x => x.OriginalLanguageId)
+            .OnDelete(DeleteBehavior.Restrict);
         
         builder.OwnsMany(m => m.Cast, a =>
         {

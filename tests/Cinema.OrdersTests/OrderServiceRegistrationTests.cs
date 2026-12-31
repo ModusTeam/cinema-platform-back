@@ -32,7 +32,7 @@ public class OrderServiceRegistrationTests
         ServiceCollection services = new();
         services.AddApplication();
         services.AddOrdersApplication();
-        services.AddInfrastructureServices(configuration);
+        services.AddInfrastructureServices(configuration, "Testing");
 
         AssertRegistration<IOrderReservationService, OrderReservationService>(services);
         AssertRegistration<IOrderCheckoutOrchestrator, OrderCheckoutOrchestrator>(services);
@@ -41,7 +41,6 @@ public class OrderServiceRegistrationTests
         services.AddLogging();
         services.AddScoped(_ => Substitute.For<IApplicationDbContext>());
         services.AddScoped(_ => Substitute.For<IPriceCalculator>());
-        services.AddScoped(_ => Substitute.For<IPaymentService>());
         services.AddScoped(_ => Substitute.For<ILoyaltyService>());
         services.AddScoped(_ => Substitute.For<ISeatLockingService>());
         services.AddScoped(_ => Substitute.For<ITicketNotifier>());
@@ -49,6 +48,8 @@ public class OrderServiceRegistrationTests
 
         using ServiceProvider provider = services.BuildServiceProvider();
         using IServiceScope scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<IPaymentProviderAdapter>()
+            .Should().BeSameAs(scope.ServiceProvider.GetRequiredService<IRefundProvider>());
         scope.ServiceProvider.GetRequiredService<IOrderReservationService>().Should().BeOfType<OrderReservationService>();
         scope.ServiceProvider.GetRequiredService<IOrderCheckoutOrchestrator>().Should().BeOfType<OrderCheckoutOrchestrator>();
         scope.ServiceProvider.GetRequiredService<IGoldUpgradePricingService>().Should().BeOfType<GoldUpgradePricingService>();

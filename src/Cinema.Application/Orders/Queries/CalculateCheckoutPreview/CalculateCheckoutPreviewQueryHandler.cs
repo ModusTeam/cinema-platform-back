@@ -1,7 +1,9 @@
 using Cinema.Application.Common.Interfaces;
+using Cinema.Application.Common.Settings;
 using Cinema.Domain.Common;
 using Cinema.Domain.Entities;
 using Cinema.Domain.Enums;
+using Cinema.Domain.Exceptions;
 using Cinema.Domain.Shared;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +18,12 @@ public class CalculateCheckoutPreviewQueryHandler(
     IPriceCalculator priceCalculator,
     IGoldUpgradePricingService goldUpgradePricingService,
     ISeatTypeProvider seatTypeProvider,
-    ILogger<CalculateCheckoutPreviewQueryHandler> logger)
+    ILogger<CalculateCheckoutPreviewQueryHandler> logger,
+    CheckoutPolicyOptions? policyOptions = null)
     : IRequestHandler<CalculateCheckoutPreviewQuery, Result<CheckoutPreviewDto>>
 {
     private const string Currency = "UAH";
+    private readonly CheckoutPolicyOptions _policy = policyOptions ?? new CheckoutPolicyOptions();
 
     public async Task<Result<CheckoutPreviewDto>> Handle(
         CalculateCheckoutPreviewQuery request,
@@ -38,6 +42,9 @@ public class CalculateCheckoutPreviewQueryHandler(
         var session = await context.Sessions
             .Include(s => s.Pricing)
             .ThenInclude(p => p!.PricingItems)
+            .Include(s => s.FormatTechnology)
+            .Include(s => s.Hall)
+            .ThenInclude(h => h!.Cinema)
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == sessionId, ct);
 
@@ -83,10 +90,69 @@ public class CalculateCheckoutPreviewQueryHandler(
                 new Error("Order.SeatsNotActive", "Seats not active."));
         }
 
+        Order? existingOrder = null;
+        Dictionary<Guid, decimal>? reservedTicketPrices = null;
+        Dictionary<Guid, decimal?>? reservedStandardPrices = null;
+        if (request.OrderId.HasValue)
+        {
+            var orderId = new EntityId<Order>(request.OrderId.Value);
+            existingOrder = await context.Orders
+                .AsNoTracking()
+                .FirstOrDefaultAsync(o => o.Id == orderId && o.UserId == userId.Value, ct);
+            if (existingOrder is null)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.NotFound", "Order not found or unauthorized."));
+            }
+
+            if (existingOrder.Status != OrderStatus.Pending)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Only pending orders can be previewed for checkout."));
+            }
+
+            if (existingOrder.SessionId != sessionId)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Order does not match the requested session."));
+            }
+
+            var orderTickets = await context.Tickets
+                .AsNoTracking()
+                .Where(t => t.OrderId == existingOrder.Id && t.TicketStatus == TicketStatus.Reserved)
+                .ToListAsync(ct);
+
+            if (orderTickets.Count == 0)
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Order has no reserved tickets."));
+            }
+
+            var orderSeatIds = orderTickets.Select(t => t.SeatId.Value).Order().ToList();
+            if (seatIds.Count == 0)
+            {
+                seatIds = orderSeatIds;
+                targetSeatIds = seatIds.Select(id => new EntityId<Seat>(id)).ToList();
+                seats = await context.Seats
+                    .AsNoTracking()
+                    .Where(s => targetSeatIds.Contains(s.Id))
+                    .ToListAsync(ct);
+            }
+            else if (!seatIds.Order().SequenceEqual(orderSeatIds))
+            {
+                return Result.Failure<CheckoutPreviewDto>(
+                    new Error("Order.InvalidState", "Requested seats do not match the reserved order."));
+            }
+
+            reservedTicketPrices = orderTickets.ToDictionary(t => t.SeatId.Value, t => t.PriceSnapshot);
+            reservedStandardPrices = orderTickets.ToDictionary(t => t.SeatId.Value, t => t.StandardPriceSnapshot);
+        }
+
         var areSeatsSold = await context.Tickets
             .AsNoTracking()
             .AnyAsync(t => targetSeatIds.Contains(t.SeatId)
                            && t.SessionId == sessionId
+                           && (existingOrder == null || t.OrderId != existingOrder.Id)
                            && (t.TicketStatus == TicketStatus.Reserved || t.TicketStatus == TicketStatus.Valid || t.TicketStatus == TicketStatus.Used), ct);
 
         if (areSeatsSold)
@@ -95,7 +161,20 @@ public class CalculateCheckoutPreviewQueryHandler(
                 new Error("Order.SeatsSold", "Seats already sold."));
         }
 
-        var selectedTickets = BuildSelectedTickets(seatIds, seats, session);
+        List<SelectedTicketPreview> selectedTickets;
+        try
+        {
+            selectedTickets = BuildSelectedTickets(seatIds, seats, session, reservedTicketPrices, reservedStandardPrices);
+        }
+        catch (PricingConflictException ex)
+        {
+            return Result.Failure<CheckoutPreviewDto>(new Error("Pricing.Conflict", ex.Message));
+        }
+        catch (PriceNotConfiguredException ex)
+        {
+            return Result.Failure<CheckoutPreviewDto>(new Error("Pricing.NotConfigured", ex.Message));
+        }
+
         var originalAmount = selectedTickets.Sum(t => t.OriginalPrice);
         var ticketFinalPrices = selectedTickets.ToDictionary(t => t.SeatId, t => t.OriginalPrice);
         var warnings = new List<string>();
@@ -118,6 +197,7 @@ public class CalculateCheckoutPreviewQueryHandler(
 
         var loyaltyPoints = await BuildLoyaltyPointsPreviewAsync(
             request.UseLoyaltyPoints,
+            request.RequestedLoyaltyPoints,
             userId.Value,
             session.IsLoyaltyPaymentAllowed,
             amountAfterGoldUpgrade,
@@ -136,8 +216,34 @@ public class CalculateCheckoutPreviewQueryHandler(
         var canCheckout = CanCheckoutWithSelectedOptions(
             request.ApplyGoldUpgrade,
             goldUpgrade.Value,
-            request.UseLoyaltyPoints,
+            request.UseLoyaltyPoints && request.RequestedLoyaltyPoints != 0,
             loyaltyPoints.Value);
+
+        var quoteBaseline = existingOrder?.BookingDate ?? DateTime.UtcNow;
+        var candidateExpiry = quoteBaseline.AddMinutes(15);
+        var expiresAtUtc = candidateExpiry < session.StartTime ? candidateExpiry : session.StartTime;
+
+        var quote = CheckoutQuote.Create(
+            userId.Value,
+            existingOrder?.Id,
+            sessionId,
+            seatIds,
+            request.ApplyGoldUpgrade,
+            request.UseLoyaltyPoints,
+            Currency,
+            originalAmount,
+            goldUpgrade.Value.Applied ? goldUpgrade.Value.DiscountAmount : 0m,
+            goldUpgrade.Value.Applied ? goldUpgrade.Value.SeatId : null,
+            amountAfterGoldUpgrade,
+            loyaltyPoints.Value.Applied ? loyaltyPoints.Value.PointsToDeduct : 0,
+            loyaltyPoints.Value.Applied ? loyaltyPoints.Value.DiscountAmount : 0m,
+            finalAmountToPay,
+            canCheckout,
+            expiresAtUtc,
+            requestedLoyaltyPoints: request.RequestedLoyaltyPoints);
+
+        context.CheckoutQuotes.Add(quote);
+        await context.SaveChangesAsync(ct);
 
         var ticketDtos = selectedTickets
             .Select(t => new CheckoutTicketPreviewDto(
@@ -159,13 +265,19 @@ public class CalculateCheckoutPreviewQueryHandler(
             goldUpgrade.Value,
             loyaltyPoints.Value,
             ticketDtos,
-            warnings));
+            warnings,
+            quote.Id,
+            existingOrder?.Id.Value,
+            quote.PolicyVersion,
+            quote.ExpiresAtUtc));
     }
 
     private List<SelectedTicketPreview> BuildSelectedTickets(
         IReadOnlyCollection<Guid> orderedSeatIds,
         IReadOnlyCollection<Seat> seats,
-        Session session)
+        Session session,
+        IReadOnlyDictionary<Guid, decimal>? reservedTicketPrices = null,
+        IReadOnlyDictionary<Guid, decimal?>? reservedStandardPrices = null)
     {
         var seatsById = seats.ToDictionary(s => s.Id.Value);
         var priceCache = new Dictionary<EntityId<SeatType>, decimal>();
@@ -174,16 +286,30 @@ public class CalculateCheckoutPreviewQueryHandler(
         foreach (var seatId in orderedSeatIds)
         {
             var seat = seatsById[seatId];
-            if (!priceCache.TryGetValue(seat.SeatTypeId, out var price))
+            decimal price;
+            if (reservedTicketPrices is not null && reservedTicketPrices.TryGetValue(seatId, out var snapshotPrice))
             {
-                price = priceCalculator.CalculatePrice(session.Pricing!, seat.SeatTypeId, session.StartTime);
+                price = snapshotPrice;
+            }
+            else if (!priceCache.TryGetValue(seat.SeatTypeId, out price))
+            {
+                price = priceCalculator is IS4PriceCalculator s4
+                    ? s4.CalculateTicketPrice(
+                        session.Pricing!, seat.SeatTypeId, session.StartTime,
+                        session.FormatTechnology?.Name, session.EventType, session.Hall?.Cinema?.TimeZone).TotalPrice
+                    : priceCalculator.CalculatePrice(session.Pricing!, seat.SeatTypeId, session.StartTime);
                 priceCache[seat.SeatTypeId] = price;
             }
+
+            decimal? standardSnap = reservedStandardPrices is not null && reservedStandardPrices.TryGetValue(seatId, out var std)
+                ? std
+                : null;
 
             result.Add(new SelectedTicketPreview(
                 seat.Id.Value,
                 seatTypeProvider.GetName(seat.SeatTypeId),
-                price));
+                price,
+                standardSnap));
         }
 
         return result;
@@ -234,7 +360,7 @@ public class CalculateCheckoutPreviewQueryHandler(
         var quoteResult = await goldUpgradePricingService.CalculateAsync(
             session,
             selectedTickets
-                .Select(t => new GoldUpgradeTicketPrice(t.SeatId, t.OriginalPrice))
+                .Select(t => new GoldUpgradeTicketPrice(t.SeatId, t.OriginalPrice, t.StandardPriceSnapshot))
                 .ToList(),
             ct);
 
@@ -276,16 +402,17 @@ public class CalculateCheckoutPreviewQueryHandler(
 
     private async Task<Result<CheckoutLoyaltyPointsPreviewDto>> BuildLoyaltyPointsPreviewAsync(
         bool requested,
+        int? requestedPoints,
         Guid userId,
         bool isLoyaltyPaymentAllowed,
         decimal amountAfterGoldUpgrade,
         List<string> warnings,
         CancellationToken ct)
     {
-        if (!requested)
+        if (!requested || requestedPoints == 0)
         {
             return Result.Success(new CheckoutLoyaltyPointsPreviewDto(
-                false,
+                requested,
                 false,
                 false,
                 0,
@@ -293,6 +420,15 @@ public class CalculateCheckoutPreviewQueryHandler(
                 amountAfterGoldUpgrade,
                 null,
                 null));
+        }
+
+        if (requestedPoints < 0)
+        {
+            const string reason = "Requested loyalty points must be non-negative.";
+            warnings.Add(reason);
+            return Result.Success(new CheckoutLoyaltyPointsPreviewDto(
+                true, false, false, 0, 0m, amountAfterGoldUpgrade,
+                CheckoutPreviewReasonCodes.LoyaltyPointsInsufficientBalance, reason));
         }
 
         if (!isLoyaltyPaymentAllowed)
@@ -312,10 +448,10 @@ public class CalculateCheckoutPreviewQueryHandler(
 
         try
         {
-            var (isAllowed, pointsToDeduct, amountToPay) =
+            var (isAllowed, maxPoints, maxAmountToPay) =
                 await loyaltyService.CalculateDiscountAsync(userId, amountAfterGoldUpgrade, ct);
 
-            if (!isAllowed || pointsToDeduct <= 0)
+            if (!isAllowed || maxPoints <= 0)
             {
                 const string reason = "Not enough loyalty points to apply a discount.";
                 warnings.Add(reason);
@@ -330,13 +466,30 @@ public class CalculateCheckoutPreviewQueryHandler(
                     reason));
             }
 
+            if (requestedPoints.HasValue)
+            {
+                var minPoints = _policy.EffectiveMinimumLoyaltyPoints;
+                if (requestedPoints.Value < minPoints || requestedPoints.Value > maxPoints)
+                {
+                    var reason = $"Selected points ({requestedPoints.Value}) must be between {minPoints} and {maxPoints}.";
+                    warnings.Add(reason);
+                    return Result.Success(new CheckoutLoyaltyPointsPreviewDto(
+                        true, false, false, 0, 0m, amountAfterGoldUpgrade,
+                        CheckoutPreviewReasonCodes.LoyaltyPointsInsufficientBalance, reason));
+                }
+
+                var chosen = requestedPoints.Value;
+                return Result.Success(new CheckoutLoyaltyPointsPreviewDto(
+                    true, true, true, chosen, chosen, amountAfterGoldUpgrade - chosen, null, null));
+            }
+
             return Result.Success(new CheckoutLoyaltyPointsPreviewDto(
                 true,
                 true,
                 true,
-                pointsToDeduct,
-                pointsToDeduct,
-                amountToPay,
+                maxPoints,
+                maxPoints,
+                maxAmountToPay,
                 null,
                 null));
         }
@@ -391,5 +544,6 @@ public class CalculateCheckoutPreviewQueryHandler(
     private sealed record SelectedTicketPreview(
         Guid SeatId,
         string SeatType,
-        decimal OriginalPrice);
+        decimal OriginalPrice,
+        decimal? StandardPriceSnapshot = null);
 }

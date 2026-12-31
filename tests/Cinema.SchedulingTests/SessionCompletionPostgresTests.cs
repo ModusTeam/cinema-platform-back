@@ -179,7 +179,7 @@ public class SessionCompletionPostgresTests(PostgresSchemaTemplate template) : I
         Guid poison = Guid.Empty;
         for(int i=0;i<55;i++)
         {
-            Guid id = await Due(db); if(i==0) poison=id;
+            Guid id = await Due(db, slotOffset: i); if(i==0) poison=id;
         }
         await using(ApplicationDbContext context=db.NewContext())
         {
@@ -357,11 +357,13 @@ public class SessionCompletionPostgresTests(PostgresSchemaTemplate template) : I
         (await verify.Sessions.SingleAsync(Ct)).Status.Should().Be(SessionStatus.Scheduled);
     }
 
-    private static async Task<Guid> Due(HallLayoutDatabase db, bool inactive = false)
+    private static async Task<Guid> Due(HallLayoutDatabase db, bool inactive = false, int slotOffset = 0)
     {
         await using ApplicationDbContext context = db.NewContext();
-        Session session = db.NewSession(); context.Sessions.Add(session); await context.SaveChangesAsync(Ct);
-        DateTime end = DateTime.UtcNow.Date.AddDays(-1).AddTicks(1234560);
+        DateTime tempStart = DateTime.UtcNow.AddDays(3).AddHours(3 * slotOffset);
+        Session session = Session.Create(Cinema.Domain.Common.EntityId<Session>.New(), tempStart, tempStart.AddHours(2), db.Movie.Id, db.Hall.Id, db.Pricing.Id);
+        context.Sessions.Add(session); await context.SaveChangesAsync(Ct);
+        DateTime end = DateTime.UtcNow.Date.AddDays(-1).AddHours(-3 * slotOffset).AddTicks(1234560);
         await context.Database.ExecuteSqlInterpolatedAsync($"UPDATE sessions SET start_time={end.AddHours(-2)},end_time={end},occupancy_end_time={end.AddMinutes(15)} WHERE id={session.Id.Value}", Ct);
         if (inactive) await context.Database.ExecuteSqlRawAsync("UPDATE halls SET is_active=false", Ct);
         return session.Id.Value;

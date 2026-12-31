@@ -13,7 +13,7 @@ namespace Cinema.Api.Controllers;
 
 public class SeatsController : ApiController
 {
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("{id:guid}/type")]
     public async Task<IActionResult> ChangeType(Guid id, [FromBody] ChangeSeatTypeCommand command)
     {
@@ -21,7 +21,7 @@ public class SeatsController : ApiController
         return HandleResult(await Mediator.Send(command));
     }
     
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPut("batch-change-type")]
     public async Task<IActionResult> BatchChangeType([FromBody] BatchChangeSeatTypeCommand command)
     {
@@ -29,7 +29,7 @@ public class SeatsController : ApiController
     }
     
     [HttpPost("lock")]
-    [Authorize] 
+    [Authorize(Roles = "User")]
     public async Task<IActionResult> LockSeat([FromBody] LockSeatRequest request)
     {
         var command = new LockSeatCommand(request.SessionId, request.SeatId); 
@@ -37,14 +37,14 @@ public class SeatsController : ApiController
     }
 
     [HttpPost("unlock")]
-    [Authorize] 
+    [Authorize(Roles = "User")]
     public async Task<IActionResult> UnlockSeat([FromBody] LockSeatRequest request)
     {
         var command = new UnlockSeatCommand(request.SessionId, request.SeatId); 
         return HandleResult(await Mediator.Send(command));
     }
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPatch("{id:guid}/status")]
     public async Task<IActionResult> UpdateStatus(Guid id, [FromBody] UpdateSeatStatusRequest request)
     {

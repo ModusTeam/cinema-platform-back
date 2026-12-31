@@ -75,6 +75,22 @@ public class OrderHandlersTests
     }
 
     [Fact]
+    public async Task Pending_Only_Cancellation_Cannot_Refund_An_Already_Paid_Order()
+    {
+        string databaseName = Guid.NewGuid().ToString();
+        (Guid orderId, Guid userId, _) = await SeedCancellationOrderAsync(databaseName, 20, paid: true);
+        await using ApplicationDbContext context = CreateContext(databaseName);
+        var user = Substitute.For<ICurrentUserService>();
+        user.UserId.Returns(userId);
+        var cancellation = Substitute.For<IPaidOrderCancellation>();
+        var result = await new CancelOrderCommandHandler(context, user, cancellation)
+            .Handle(new CancelOrderCommand(orderId) { PendingOnly = true }, TestContext.Current.CancellationToken);
+
+        result.Error.Code.Should().Be("Order.InvalidState");
+        cancellation.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Cancel_Paid_Order_Delegates_To_Durable_Cancellation_Before_Marking_Tickets()
     {
         string databaseName = Guid.NewGuid().ToString();
@@ -289,6 +305,8 @@ public class OrderHandlersTests
         result.Value.ActiveOrders.Single().Tickets.Should().ContainSingle()
             .Which.Price.Should().Be(20m);
         result.Value.ActiveOrders.Single().Tickets.Single().Status.Should().Be(nameof(TicketStatus.Valid));
+        result.Value.ActiveOrders.Single().SessionId.Should().Be(session.Id.Value);
+        result.Value.ActiveOrders.Single().SeatIds.Should().Equal(seat.Id.Value);
         result.Value.PastOrders.Select(x => x.Id).Should().ContainSingle().Which.Should().Be(cancelled.Id.Value);
     }
 
@@ -516,6 +534,75 @@ public class OrderHandlersTests
         persisted.Status.Should().Be(OrderStatus.Expired);
         (await OrderTicketFixture.ForOrder(context, persisted).SingleAsync(TestContext.Current.CancellationToken))
             .TicketStatus.Should().Be(TicketStatus.Released);
+    }
+
+    [Fact]
+    public async Task EqualSortPagination_Pages_205_Past_Orders_With_Identical_Timestamp_Without_Duplicates()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using ApplicationDbContext context = CreateContext();
+        Guid userId = Guid.NewGuid();
+        Hall hall = Hall.Create(EntityId<Hall>.New(), "Pagination hall");
+        Movie movie = Movie.CreateManual($"Page {Guid.NewGuid():N}", "test", 90, 2026, MovieStatus.Active);
+        DateTime samePastStart = DateTime.UtcNow.AddDays(-5);
+        Session session = Session.Create(EntityId<Session>.New(), DateTime.UtcNow.AddDays(1),
+            DateTime.UtcNow.AddDays(1).AddHours(2), movie.Id, hall.Id, EntityId<Pricing>.New());
+        context.Halls.Add(hall);
+        context.Movies.Add(movie);
+        context.Sessions.Add(session);
+        context.Entry(session).Property(s => s.StartTime).CurrentValue = samePastStart;
+
+        var expectedIds = new HashSet<Guid>();
+        for (int i = 0; i < 205; i++)
+        {
+            var order = Order.New(EntityId<Order>.New(), 100m, userId, session.Id);
+            order.MarkAsPaid($"tx-{i}", "UAH");
+            context.Orders.Add(order);
+            expectedIds.Add(order.Id.Value);
+        }
+        await context.SaveChangesAsync(ct);
+
+        Microsoft.Extensions.DependencyInjection.ServiceCollection services = new();
+        services.AddApplication();
+        services.AddOrdersApplication();
+
+        ICurrentUserService currentUser = Substitute.For<ICurrentUserService>();
+        currentUser.UserId.Returns(userId);
+        var handler = new GetMyOrdersQueryHandler(context, currentUser);
+
+        // Offset pagination: 100 / 100 / 5
+        var p1 = await handler.Handle(new GetMyOrdersQuery(Limit: 100, Skip: 0), ct);
+        var p2 = await handler.Handle(new GetMyOrdersQuery(Limit: 100, Skip: 100), ct);
+        var p3 = await handler.Handle(new GetMyOrdersQuery(Limit: 100, Skip: 200), ct);
+
+        p1.IsSuccess.Should().BeTrue();
+        p1.Value.TotalPastCount.Should().Be(205);
+        p1.Value.PastOrders.Should().HaveCount(100);
+        p2.Value.PastOrders.Should().HaveCount(100);
+        p3.Value.PastOrders.Should().HaveCount(5);
+        p3.Value.NextPastCursor.Should().BeNull();
+
+        var offsetSeen = p1.Value.PastOrders.Concat(p2.Value.PastOrders).Concat(p3.Value.PastOrders)
+            .Select(o => o.Id).ToList();
+        offsetSeen.Should().OnlyHaveUniqueItems();
+        offsetSeen.ToHashSet().Should().BeEquivalentTo(expectedIds);
+
+        // Versioned cursor pagination: 100 / 100 / 5
+        var c1 = await handler.Handle(new GetMyOrdersQuery(Limit: 100), ct);
+        c1.Value.NextPastCursor.Should().NotBeNullOrWhiteSpace();
+        var c2 = await handler.Handle(new GetMyOrdersQuery(Limit: 100, Cursor: c1.Value.NextPastCursor), ct);
+        c2.Value.NextPastCursor.Should().NotBeNullOrWhiteSpace();
+        var c3 = await handler.Handle(new GetMyOrdersQuery(Limit: 100, Cursor: c2.Value.NextPastCursor), ct);
+        c3.Value.NextPastCursor.Should().BeNull();
+
+        var cursorSeen = c1.Value.PastOrders.Concat(c2.Value.PastOrders).Concat(c3.Value.PastOrders)
+            .Select(o => o.Id).ToList();
+        cursorSeen.Should().OnlyHaveUniqueItems();
+        cursorSeen.ToHashSet().Should().BeEquivalentTo(expectedIds);
+
+        // Bounds & invalid cursor validation
+        (await handler.Handle(new GetMyOrdersQuery(Limit: 101), ct)).Error.Code.Should().Be("Pagination.InvalidLimit");
+        (await handler.Handle(new GetMyOrdersQuery(Cursor: "bad-cursor"), ct)).Error.Code.Should().Be("Pagination.InvalidCursor");
     }
 
     private static async Task<(Guid OrderId, Guid UserId, Guid SeatId)> SeedCancellationOrderAsync(

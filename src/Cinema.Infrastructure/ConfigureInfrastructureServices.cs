@@ -26,16 +26,16 @@ namespace Cinema.Infrastructure;
 
 public static class ConfigureInfrastructureServices
 {
-    public static IServiceCollection AddInfrastructureServices(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddInfrastructureServices(this IServiceCollection services, IConfiguration configuration, string environmentName)
     {
         services
             .AddTransient<ITicketGenerator, QuestPdfTicketGenerator>()
             .AddPersistence(configuration)
             .AddAuthenticationAndIdentity(configuration)
-            .AddMessaging(configuration)
+            .AddMessaging(configuration, environmentName)
             .AddBackgroundJobs(configuration)
             .AddExternalServices(configuration)
-            .AddDomainServices();
+            .AddDomainServices(configuration, environmentName);
 
         return services;
     }
@@ -82,6 +82,7 @@ public static class ConfigureInfrastructureServices
         services.AddSingleton<SessionCompletionJob>();
         services.AddScoped<IApplicationDbContext>(provider => provider.GetRequiredService<ApplicationDbContext>());
         services.AddScoped<IPaidOrderCancellation, PaidOrderCancellation>();
+        services.AddScoped<ISessionBulkRefundService, SessionBulkRefundService>();
 
         return services;
     }
@@ -139,10 +140,14 @@ public static class ConfigureInfrastructureServices
         return services;
     }
 
-    private static IServiceCollection AddMessaging(this IServiceCollection services, IConfiguration configuration)
+    private static IServiceCollection AddMessaging(this IServiceCollection services, IConfiguration configuration, string environmentName)
     {
         services.Configure<SmtpSettings>(configuration.GetSection(SmtpSettings.SectionName));
         services.AddTransient<IEmailService, SmtpEmailService>();
+        services.AddTransient<Cinema.Application.Common.Notifications.INotificationEmailSender>(provider =>
+            new SmtpNotificationEmailSender(
+                provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SmtpSettings>>(), environmentName));
+        services.AddScoped<Cinema.Application.Common.Notifications.INotificationDeliveryService, NotificationDeliveryService>();
 
         services.AddOptions<FrontendSettings>()
             .Bind(configuration.GetSection(FrontendSettings.SectionName))
@@ -242,11 +247,28 @@ public static class ConfigureInfrastructureServices
         return services;
     }
 
-    private static IServiceCollection AddDomainServices(this IServiceCollection services)
+    private static IServiceCollection AddDomainServices(this IServiceCollection services, IConfiguration configuration, string environmentName)
     {
-        services.AddTransient<IPaymentService, MockPaymentService>();
+        services.Configure<PaymentProviderOptions>(configuration.GetSection(PaymentProviderOptions.SectionName));
+        var paymentOptions = configuration.GetSection(PaymentProviderOptions.SectionName).Get<PaymentProviderOptions>()
+                             ?? new PaymentProviderOptions();
+        PaymentProviderGuard.EnsureAllowed(paymentOptions, environmentName);
+
+        var checkoutPolicy = configuration.GetSection(CheckoutPolicyOptions.SectionName).Get<CheckoutPolicyOptions>()
+                             ?? new CheckoutPolicyOptions();
+        checkoutPolicy.ValidatedGraceMinutes();
+        services.AddSingleton(checkoutPolicy);
+        services.AddSingleton(TimeProvider.System);
+
+        services.AddSingleton<MockPaymentProvider>();
+        services.AddSingleton<IPaymentProviderAdapter>(sp => sp.GetRequiredService<MockPaymentProvider>());
+        services.AddSingleton<IRefundProvider>(sp => sp.GetRequiredService<MockPaymentProvider>());
         services.AddSingleton<ISeatTypeProvider, SeatTypeProvider>();
-        services.AddTransient<IPriceCalculator, PriceCalculator>();
+        services.AddTransient<PriceCalculator>();
+        services.AddTransient<IPriceCalculator>(sp => sp.GetRequiredService<PriceCalculator>());
+        services.AddTransient<IS4PriceCalculator>(sp => sp.GetRequiredService<PriceCalculator>());
+        services.AddScoped<ICinemaAccessService, CinemaAccessService>();
+        services.AddScoped<IStaffAuditService, StaffAuditService>();
         services.AddTransient<IPasswordHasher<User>, PasswordHasher<User>>();
         services.AddTransient<ITokenService, TokenService>();
         services.AddScoped<CustomerFactsWriter>();

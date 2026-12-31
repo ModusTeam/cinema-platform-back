@@ -12,9 +12,9 @@ namespace Cinema.Application.Services;
 public static class SessionLifecycleTransaction
 {
     public static async Task<Result> ExecuteCommandAsync(IApplicationDbContext context, Guid id,
-        Func<Session?, CancellationToken, Task<Result>> operation, CancellationToken ct)
+        Func<Session?, CancellationToken, Task<Result>> operation, CancellationToken ct, Guid? additionalHallId = null)
     {
-        try { return await ExecuteAsync(context, id, operation, ct); }
+        try { return await ExecuteAsync(context, id, operation, ct, additionalHallId: additionalHallId); }
         catch (Exception exception) when (
             exception is DbException { SqlState: "55P03" } ||
             exception.InnerException is DbException { SqlState: "55P03" })
@@ -26,7 +26,8 @@ public static class SessionLifecycleTransaction
     }
 
     public static async Task<T> ExecuteAsync<T>(IApplicationDbContext context, Guid id,
-        Func<Session?, CancellationToken, Task<T>> operation, CancellationToken ct, bool includeInactive = false)
+        Func<Session?, CancellationToken, Task<T>> operation, CancellationToken ct,
+        bool includeInactive = false, Guid? additionalHallId = null)
     {
         if (!context.Database.IsRelational())
             return await operation(await context.Sessions.FirstOrDefaultAsync(s => s.Id == new EntityId<Session>(id), ct), ct);
@@ -40,8 +41,13 @@ public static class SessionLifecycleTransaction
                 await context.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
                 var hall = await context.Sessions.IgnoreQueryFilters().AsNoTracking()
                     .Where(s => s.Id == new EntityId<Session>(id)).Select(s => s.HallId).SingleOrDefaultAsync(ct);
-                if (hall != default)
-                    await context.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM halls WHERE id = {hall.Value} FOR UPDATE", ct);
+                var hallsToLock = new List<Guid>(2);
+                if (hall != default) hallsToLock.Add(hall.Value);
+                if (additionalHallId.HasValue && additionalHallId.Value != Guid.Empty && !hallsToLock.Contains(additionalHallId.Value))
+                    hallsToLock.Add(additionalHallId.Value);
+                hallsToLock.Sort();
+                foreach (var hallToLock in hallsToLock)
+                    await context.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM halls WHERE id = {hallToLock} FOR UPDATE", ct);
                 await context.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM sessions WHERE id = {id} FOR UPDATE", ct);
                 var tracked = context.ChangeTracker.Entries<Session>().SingleOrDefault(s => s.Entity.Id.Value == id);
                 if (tracked is not null) await tracked.ReloadAsync(ct);

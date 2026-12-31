@@ -38,14 +38,18 @@ public class GetMoviesWithPaginationQueryHandler(IApplicationDbContext context)
             query = query.Where(m => m.MovieGenres.Any(mg => mg.GenreId == genreId));
         }
         
-        var orderedQuery = query.OrderByDescending(m => m.ReleaseYear).ThenBy(m => m.Title);
+        var orderedQuery = query.OrderByDescending(m => m.ReleaseYear).ThenBy(m => m.Title).ThenBy(m => m.Id);
 
         var queryWithGenres = orderedQuery
+            .AsSplitQuery()
             .Include(m => m.MovieGenres)
-                .ThenInclude(mg => mg.Genre);
+                .ThenInclude(mg => mg.Genre)
+            .Include(m => m.MovieCountries)
+                .ThenInclude(mc => mc.Country)
+            .Include(m => m.OriginalLanguage);
 
         var pagedList = await PaginatedList<Movie>.CreateAsync(
-            queryWithGenres.AsSplitQuery(), 
+            queryWithGenres,
             request.PageNumber, 
             request.PageSize);
 

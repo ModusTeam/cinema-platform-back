@@ -8,6 +8,9 @@ internal static class MovieInputRules
     public static bool ValidGenreIds(IReadOnlyList<Guid>? ids) => ids is null ||
         (ids.Count <= 50 && ids.All(id => id != Guid.Empty) && ids.Distinct().Count() == ids.Count);
 
+    public static bool ValidCountryIds(IReadOnlyList<Guid>? ids) => ids is null ||
+        (ids.Count <= 50 && ids.All(id => id != Guid.Empty) && ids.Distinct().Count() == ids.Count);
+
     public static bool ValidRating(decimal rating) => rating is >= 0 and <= 10 && decimal.Round(rating, 2) == rating;
 
     public static bool ValidAgeRestriction(string? age) => age is null or "0+" or "7+" or "12+" or "16+" or "18+";

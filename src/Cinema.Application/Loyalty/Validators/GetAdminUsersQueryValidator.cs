@@ -16,9 +16,8 @@ namespace Cinema.Application.AdminLoyalty.Validators
                 .WithMessage("Skip cannot be negative.");
 
             RuleFor(x => x.TierFilter)
-                .Must(tier => new[] { "BASE", "BRONZE", "SILVER", "GOLD" }.Contains(tier.ToUpper()))
-                .When(x => !string.IsNullOrWhiteSpace(x.TierFilter))
-                .WithMessage("TierFilter must be one of: BASE, BRONZE, SILVER, GOLD.");
+                .Must(tier => tier?.Trim().ToUpperInvariant() is null or "" or "BRONZE" or "SILVER" or "GOLD")
+                .WithMessage("TierFilter must be BRONZE, SILVER or GOLD.");
         }
     }
 }

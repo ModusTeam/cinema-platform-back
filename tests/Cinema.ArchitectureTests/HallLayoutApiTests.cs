@@ -48,7 +48,7 @@ public class HallLayoutApiTests
     public async Task Layout_endpoint_requires_admin_and_returns_no_content_on_success()
     {
         MethodInfo endpoint = typeof(HallsController).GetMethod(nameof(HallsController.ReplaceLayout))!;
-        Assert.Equal("Admin", endpoint.GetCustomAttribute<AuthorizeAttribute>()!.Roles);
+        Assert.Equal("Admin,Manager", endpoint.GetCustomAttribute<AuthorizeAttribute>()!.Roles);
         Assert.Equal("{id:guid}/layout", endpoint.GetCustomAttribute<HttpPutAttribute>()!.Template);
         using ServiceProvider services = new ServiceCollection()
             .AddSingleton<ISender>(new RecordingSender(Result.Success())).BuildServiceProvider();
