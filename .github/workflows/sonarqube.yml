@@ -100,7 +100,7 @@ jobs:
           /k:"5e375a2d13b64dea05d851d482cd822e3055272a"
           /o:"modusteam"
           /d:sonar.token="$SONAR_TOKEN"
-          /d:sonar.cs.vscoveragexml.reportsPaths=coverage.xml
+          /d:sonar.cs.vscoveragexml.reportsPaths=coverage.xml,seed-coverage.xml
           /d:sonar.dotnet.excludeTestProjects=true
           /d:sonar.coverage.exclusions="tests/**,**/obj/**,**/*.g.cs,**/*.Designer.cs,**/*ModelSnapshot.cs"
 
@@ -110,7 +110,7 @@ jobs:
       - name: Prepare isolated payment and admission scenarios
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: bash tests/checkout-e2e/prepare-ci.sh
+        run: bash tests/checkout-e2e/prepare-ci.sh --coverage
 
       - name: Test with coverage
         run: >-
@@ -122,7 +122,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sonar-coverage
-          path: coverage.xml
+          path: |
+            coverage.xml
+            seed-coverage.xml
           if-no-files-found: error
 
       - name: End SonarQube analysis
