@@ -17,6 +17,7 @@ namespace Cinema.OrdersTests;
 
 public class GoldCompensationTests
 {
+    private readonly string _adminId = Guid.NewGuid().ToString();
     [Theory]
     [InlineData(CheckoutPaymentState.None, "reserved")]
     [InlineData(CheckoutPaymentState.Dispatched, "payment_pending")]
@@ -96,18 +97,18 @@ public class GoldCompensationTests
         await context.SaveChangesAsync(ct);
 
         var adminLoyalty = Substitute.For<IAdminLoyaltyService>();
-        adminLoyalty.CompensateGoldLossAsync("comp-1", userId, goldOrder.Id.Value, "admin-1", 170, "Lost Jan quota", ct)
+        adminLoyalty.CompensateGoldLossAsync("comp-1", userId, goldOrder.Id.Value, _adminId, 170, "Lost Jan quota", ct)
             .Returns(new AdminGoldCompensationDto("comp-1", userId, goldOrder.Id.Value, 170, 370, "GOLD", true));
 
         var handler = new CompensateGoldLossCommandHandler(context, adminLoyalty);
 
         // Order with no GOLD evidence is rejected before calling Loyalty.
         Func<Task> withoutProof = () => handler.Handle(
-            new CompensateGoldLossCommand("comp-0", userId, nonGoldOrder.Id.Value, "admin-1", 170, "No proof"), ct);
+            new CompensateGoldLossCommand("comp-0", userId, nonGoldOrder.Id.Value, _adminId, 170, "No proof"), ct);
         await withoutProof.Should().ThrowAsync<InvalidOperationException>();
         await adminLoyalty.DidNotReceiveWithAnyArgs().CompensateGoldLossAsync(default!, default, default, default!, default, default!, ct);
 
-        var command = new CompensateGoldLossCommand("comp-1", userId, goldOrder.Id.Value, "admin-1", 170, "Lost Jan quota");
+        var command = new CompensateGoldLossCommand("comp-1", userId, goldOrder.Id.Value, _adminId, 170, "Lost Jan quota");
         Func<Task> unproven = () => handler.Handle(command, ct);
         await unproven.Should().ThrowAsync<InvalidOperationException>();
         goldOrder.CompleteGoldCheckout();
@@ -117,7 +118,7 @@ public class GoldCompensationTests
         RecordTechnicalLoss(context, goldOrder);
         await context.SaveChangesAsync(ct);
         var result = await handler.Handle(
-            new CompensateGoldLossCommand("comp-1", userId, goldOrder.Id.Value, "admin-1", 170, "Lost Jan quota"), ct);
+            new CompensateGoldLossCommand("comp-1", userId, goldOrder.Id.Value, _adminId, 170, "Lost Jan quota"), ct);
         result.Balance.Should().Be(370);
         result.Points.Should().Be(170);
     }
@@ -134,17 +135,17 @@ public class GoldCompensationTests
         await context.SaveChangesAsync(ct);
 
         var adminLoyalty = Substitute.For<IAdminLoyaltyService>();
-        adminLoyalty.CompensateGoldLossAsync("comp-dup", userId, goldOrder.Id.Value, "admin-99", 170, "Lost GOLD", ct)
+        adminLoyalty.CompensateGoldLossAsync("comp-dup", userId, goldOrder.Id.Value, _adminId, 170, "Lost GOLD", ct)
             .Returns<Task<AdminGoldCompensationDto>>(_ => throw new IdempotencyConflictException("duplicate compensationId"));
 
         var handler = new CompensateGoldLossCommandHandler(context, adminLoyalty);
 
         Func<Task> dupCall = () => handler.Handle(
-            new CompensateGoldLossCommand("comp-dup", userId, goldOrder.Id.Value, "admin-99", 170, "Lost GOLD"), ct);
+            new CompensateGoldLossCommand("comp-dup", userId, goldOrder.Id.Value, _adminId, 170, "Lost GOLD"), ct);
         await dupCall.Should().ThrowAsync<IdempotencyConflictException>();
 
         Func<Task> badPoints = () => handler.Handle(
-            new CompensateGoldLossCommand("comp-zero", userId, goldOrder.Id.Value, "admin-99", 0, "Lost GOLD"), ct);
+            new CompensateGoldLossCommand("comp-zero", userId, goldOrder.Id.Value, _adminId, 0, "Lost GOLD"), ct);
         await badPoints.Should().ThrowAsync<ArgumentException>();
     }
 
@@ -164,11 +165,11 @@ public class GoldCompensationTests
         await context.SaveChangesAsync(ct);
         var admin = Substitute.For<IAdminLoyaltyService>();
         var handler = new CompensateGoldLossCommandHandler(context, admin);
-        var command = new CompensateGoldLossCommand("loss", userId, order.Id.Value, "admin", points, "Lost quota");
+        var command = new CompensateGoldLossCommand("loss", userId, order.Id.Value, _adminId, points, "Lost quota");
         Func<Task> wrong = () => handler.Handle(command with { Points = points + 1 }, ct);
         await wrong.Should().ThrowAsync<InvalidOperationException>();
         await handler.Handle(command, ct);
-        await admin.Received(1).CompensateGoldLossAsync("loss", userId, order.Id.Value, "admin", points, "Lost quota", ct);
+        await admin.Received(1).CompensateGoldLossAsync("loss", userId, order.Id.Value, _adminId, points, "Lost quota", ct);
     }
 
     private static void RecordTechnicalLoss(ApplicationDbContext context, Order goldOrder, int price = 400, int standard = 230)

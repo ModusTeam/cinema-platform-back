@@ -22,6 +22,12 @@ namespace Cinema.Api.Controllers.Admin
             _mediator = mediator;
         }
 
+        private string? GetActorId()
+        {
+            var subject = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+            return Guid.TryParse(subject, out var id) && id != Guid.Empty ? subject : null;
+        }
+
         [HttpGet("users/{userId}/balance")]
         public async Task<IActionResult> GetUserBalance(Guid userId)
         {
@@ -43,9 +49,8 @@ namespace Cinema.Api.Controllers.Admin
             [FromBody] ModifyPointsRequestDto dto,
             [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
         {
-            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                          ?? User.FindFirst("sub")?.Value;
-            if (string.IsNullOrWhiteSpace(adminId))
+            var adminId = GetActorId();
+            if (adminId is null)
                 return Unauthorized();
 
             var command = new ModifyUserPointsCommand(dto.UserId, adminId, dto.Points, dto.Reason, idempotencyKey);
@@ -89,8 +94,8 @@ namespace Cinema.Api.Controllers.Admin
         [HttpPost("users/{userId}/vip")]
         public async Task<IActionResult> GrantVipStatus(Guid userId, [FromBody] GrantVipRequestDto dto)
         {
-            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
-            if (string.IsNullOrWhiteSpace(adminId))
+            var adminId = GetActorId();
+            if (adminId is null)
                 return Unauthorized();
             var command = new GrantVipStatusCommand(userId, adminId, dto.Reason);
             
@@ -111,9 +116,8 @@ namespace Cinema.Api.Controllers.Admin
             [FromBody] CompensateGoldLossRequestDto dto,
             [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
         {
-            var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                          ?? User.FindFirst("sub")?.Value;
-            if (string.IsNullOrWhiteSpace(adminId))
+            var adminId = GetActorId();
+            if (adminId is null)
                 return Unauthorized();
 
             if (!string.IsNullOrWhiteSpace(dto.CompensationId) && !string.IsNullOrWhiteSpace(idempotencyKey)

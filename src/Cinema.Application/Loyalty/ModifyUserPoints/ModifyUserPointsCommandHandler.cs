@@ -21,12 +21,14 @@ namespace Cinema.Application.AdminLoyalty.Commands
 
         public async Task<AdminModifyPointsDto> Handle(ModifyUserPointsCommand request, CancellationToken cancellationToken)
         {
+            if (!Guid.TryParse(request.AdminId, out var actorId) || actorId == Guid.Empty)
+                throw new ArgumentException("A valid staff ID is required.", nameof(request));
+
             var result = await _adminLoyaltyService.ModifyPointsAsync(
                 request.UserId, request.AdminId, request.Points, request.Reason, cancellationToken, request.OperationId);
 
             if (_auditService is not null)
             {
-                Guid.TryParse(request.AdminId, out var actorId);
                 await _auditService.RecordAsync(
                     actorId,
                     "LOYALTY_POINTS_ADJUSTED",

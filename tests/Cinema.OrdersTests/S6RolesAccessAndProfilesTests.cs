@@ -206,6 +206,60 @@ public class S6RolesAccessAndProfilesTests
         items[1].OrderId.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("bad-id")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    public async Task Audited_commands_reject_an_invalid_actor_before_writing(string actor)
+    {
+        await using var db = NewContext();
+        var admin = Substitute.For<IAdminLoyaltyService>();
+        var audit = Substitute.For<IStaffAuditService>();
+        var points = new ModifyUserPointsCommandHandler(admin, audit);
+        var gold = new CompensateGoldLossCommandHandler(db, admin, audit);
+        await Assert.ThrowsAsync<ArgumentException>(() => points.Handle(new(Guid.NewGuid(), actor, 25, "repair"), Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => gold.Handle(new("key", Guid.NewGuid(), Guid.NewGuid(), actor, 25, "loss"), Ct));
+        admin.ReceivedCalls().Should().BeEmpty();
+        audit.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Staff_assignments_validate_all_targets_before_replacing_access_and_audit_the_actor()
+    {
+        await using var db = NewContext();
+        var venue = CinemaVenue.Create(EntityId<CinemaVenue>.New(), "Arena", "Kyiv", "Central 10");
+        db.Cinemas.Add(venue);
+        await db.SaveChangesAsync(Ct);
+        var user = new User { Id = Guid.NewGuid() };
+        var actor = Guid.NewGuid();
+        var current = Substitute.For<ICurrentUserService>();
+        current.UserId.Returns(actor);
+        var audit = Substitute.For<IStaffAuditService>();
+        var users = Substitute.For<UserManager<User>>(Substitute.For<IUserStore<User>>(), null!, null!, null!, null!, null!, null!, null!, null!);
+        var roles = Substitute.For<RoleManager<IdentityRole<Guid>>>(Substitute.For<IRoleStore<IdentityRole<Guid>>>(), null!, null!, null!, null!);
+        var service = new UserService(users, roles, db, audit, current);
+        users.FindByIdAsync(user.Id.ToString()).Returns(user);
+        users.GetRolesAsync(user).Returns(new List<string> { "Manager" });
+        roles.RoleExistsAsync("Manager").Returns(true);
+        roles.RoleExistsAsync("Support").Returns(true);
+        users.RemoveFromRolesAsync(user, Arg.Any<IEnumerable<string>>()).Returns(IdentityResult.Success);
+        users.AddToRolesAsync(user, Arg.Any<IEnumerable<string>>()).Returns(IdentityResult.Success);
+
+        (await service.SetRolesAsync(user.Id, [" "], ct: Ct)).IsFailure.Should().BeTrue();
+        (await service.ChangeRoleAsync(user.Id, "Unknown")).IsFailure.Should().BeTrue();
+        (await service.SetRolesAsync(user.Id, ["Manager", "Manager"], ct: Ct)).IsSuccess.Should().BeTrue();
+        audit.ReceivedCalls().Should().BeEmpty();
+        (await service.ChangeRoleAsync(user.Id, "Support")).IsSuccess.Should().BeTrue();
+        await audit.Received(1).RecordAsync(actor, "USER_ROLES_CHANGED", "User", user.Id.ToString(), Arg.Any<object>(), Arg.Any<CancellationToken>());
+
+        (await service.AssignCinemasAsync(user.Id, [venue.Id.Value, venue.Id.Value], ct: Ct)).IsSuccess.Should().BeTrue();
+        (await service.AssignCinemasAsync(user.Id, [Guid.NewGuid()], ct: Ct)).IsFailure.Should().BeTrue();
+        db.ChangeTracker.Clear();
+        (await db.UserCinemaAssignments.SingleAsync(Ct)).CinemaId.Should().Be(venue.Id);
+        await audit.Received(1).RecordAsync(actor, "USER_CINEMA_ASSIGNMENTS_CHANGED", "User", user.Id.ToString(), Arg.Any<object>(), Ct);
+        (await service.AssignCinemasAsync(user.Id, [], ct: Ct)).IsSuccess.Should().BeTrue();
+        (await db.UserCinemaAssignments.CountAsync(Ct)).Should().Be(0);
+    }
+
     private static ApplicationDbContext NewContext() => new S6Context(
         new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 

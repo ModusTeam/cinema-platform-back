@@ -164,6 +164,72 @@ public class S5ScheduleAndLifecycleUnitTests
         ticket.UsedAtUtc.Should().Be(scannedAt);
     }
 
+    [Fact]
+    public async Task Sales_changes_and_repeated_cancellation_preserve_one_incident_and_resume_refunds()
+    {
+        await using var db = NewInMemory();
+        var now = DateTime.UtcNow;
+        var session = Session.Create(EntityId<Session>.New(), now.AddDays(2), now.AddDays(2).AddHours(2),
+            EntityId<Movie>.New(), EntityId<Hall>.New(), EntityId<Pricing>.New());
+        db.Halls.Add(Hall.Create(session.HallId, "Grand"));
+        db.Sessions.Add(session);
+        await db.SaveChangesAsync(Ct);
+        var id = session.Id.Value;
+        var actor = Guid.NewGuid();
+        var user = Substitute.For<ICurrentUserService>();
+        user.UserId.Returns(actor);
+        user.IsInRole("Admin").Returns(true);
+        var audit = Substitute.For<IStaffAuditService>();
+        var sales = new UpdateSessionSalesWindowCommandHandler(db, currentUser: user, audit: audit);
+        var start = new StartSessionCommandHandler(db, currentUser: user);
+        (await sales.Handle(new(id, session.StartTime), Ct)).IsFailure.Should().BeTrue();
+        (await sales.Handle(new(id, now.AddMinutes(-1)), Ct)).IsSuccess.Should().BeTrue();
+        (await start.Handle(new(id), Ct)).IsFailure.Should().BeTrue();
+        (await sales.Handle(new(id, now.AddHours(1)), Ct)).IsSuccess.Should().BeTrue();
+        db.ChangeTracker.Clear();
+        (await db.Sessions.SingleAsync(Ct)).Status.Should().Be(SessionStatus.Scheduled);
+
+        var refunds = Substitute.For<ISessionBulkRefundService>();
+        var report = new SessionBulkRefundReport(id, 0, 0, 0, 0, [], new Dictionary<Guid, string>());
+        refunds.ProcessCancelledSessionAsync(id, actor, Ct).Returns(report);
+        var cancel = new CancelSessionWithBulkRefundCommandHandler(db, refunds, currentUser: user, audit: audit);
+        for (var i = 0; i < 2; i++)
+        {
+            db.ChangeTracker.Clear();
+            (await cancel.Handle(new(id, "Power outage"), Ct)).Value.Should().Be(report);
+        }
+        (await db.SessionIncidents.CountAsync(Ct)).Should().Be(1);
+        (await db.Sessions.SingleAsync(Ct)).Status.Should().Be(SessionStatus.Cancelled);
+        await refunds.Received(2).ProcessCancelledSessionAsync(id, actor, Ct);
+        await audit.Received(1).RecordAsync(actor, "SESSION_CINEMA_CANCELLED", "Session", id.ToString(), Arg.Any<object>(), Ct);
+        (await sales.Handle(new(id, now), Ct)).IsFailure.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Repeated_start_is_idempotent_and_started_session_cannot_be_cancelled()
+    {
+        await using var db = NewInMemory();
+        var time = DateTime.UtcNow.AddHours(1);
+        var session = Session.Create(EntityId<Session>.New(), time, time.AddHours(2),
+            EntityId<Movie>.New(), EntityId<Hall>.New(), EntityId<Pricing>.New());
+        db.Halls.Add(Hall.Create(session.HallId, "Grand"));
+        db.Sessions.Add(session);
+        await db.SaveChangesAsync(Ct);
+        var clock = Substitute.For<TimeProvider>();
+        clock.GetUtcNow().Returns(new DateTimeOffset(time));
+        var start = new StartSessionCommandHandler(db, clock);
+        var id = session.Id.Value;
+        (await start.Handle(new(id), Ct)).IsSuccess.Should().BeTrue();
+        (await start.Handle(new(id), Ct)).IsSuccess.Should().BeTrue();
+        var refunds = Substitute.For<ISessionBulkRefundService>();
+        var cancel = new CancelSessionWithBulkRefundCommandHandler(db, refunds, clock);
+        (await cancel.Handle(new(id, "Too late"), Ct)).IsFailure.Should().BeTrue();
+        db.ChangeTracker.Clear();
+        (await db.Sessions.SingleAsync(Ct)).Status.Should().Be(SessionStatus.InProgress);
+        refunds.ReceivedCalls().Should().BeEmpty();
+        (await db.SessionIncidents.CountAsync(Ct)).Should().Be(0);
+    }
+
     private static ApplicationDbContext NewInMemory() => new S5InMemoryContext(
         new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 

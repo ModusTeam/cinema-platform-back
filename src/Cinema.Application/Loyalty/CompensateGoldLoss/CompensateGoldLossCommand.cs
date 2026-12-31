@@ -23,6 +23,9 @@ public sealed class CompensateGoldLossCommandHandler(
 {
     public async Task<AdminGoldCompensationDto> Handle(CompensateGoldLossCommand request, CancellationToken ct)
     {
+        if (!Guid.TryParse(request.AdminId, out var actorId) || actorId == Guid.Empty)
+            throw new ArgumentException("A valid staff ID is required.", nameof(request));
+
         if (string.IsNullOrWhiteSpace(request.CompensationId) || request.CompensationId.Length > 128)
             throw new ArgumentException("CompensationId is required (1-128 chars).");
         if (request.Points <= 0)
@@ -71,7 +74,6 @@ public sealed class CompensateGoldLossCommandHandler(
 
         if (auditService is not null)
         {
-            Guid.TryParse(request.AdminId, out var actorId);
             await auditService.RecordAsync(
                 actorId,
                 "GOLD_MANUAL_COMPENSATION",

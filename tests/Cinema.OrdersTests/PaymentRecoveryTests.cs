@@ -601,6 +601,44 @@ public class PaymentRecoveryTests
         refundLookup.Status.Should().Be(PaymentProviderStatus.Unknown);
     }
 
+    [Fact]
+    public async Task Pending_refund_reserves_the_charge_and_recovers_after_an_outage()
+    {
+        var start = DateTime.UtcNow.AddHours(2);
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await RecoveryFixture.CreateAsync(start, start.AddHours(2));
+        var provider = fixture.MockProvider;
+        var payment = await provider.CreatePaymentAsync(new(Guid.NewGuid(), "collect", 200, "UAH", "demo"), ct);
+        payment.Status.Should().Be(PaymentProviderStatus.Succeeded);
+        var refund = new CreateRefundProviderRequest(Guid.NewGuid(), "return", payment.ProviderPaymentId!, 200, "UAH");
+        var lookup = new GetRefundStatusRequest(refund.OperationId, refund.RefundIdempotencyKey, null,
+            refund.ProviderPaymentId, refund.Amount, refund.Currency);
+        (await provider.GetRefundStatusAsync(lookup, ct)).ErrorCode.Should().Be("not_found");
+        (await provider.CreateRefundAsync(refund with { Amount = 0 }, ct)).Status.Should().Be(PaymentProviderStatus.Declined);
+        (await provider.CreateRefundAsync(refund with { Amount = 100 }, ct)).ErrorCode.Should().Be("refund_amount_mismatch");
+        (await provider.CreateRefundAsync(refund with { ProviderPaymentId = "missing" }, ct)).Status.Should().Be(PaymentProviderStatus.Declined);
+        await provider.ConfigureBehaviorAsync(refund.RefundIdempotencyKey, MockPaymentBehavior.RefundPending, ct);
+        var pending = await provider.CreateRefundAsync(refund, ct);
+        pending.Status.Should().Be(PaymentProviderStatus.Pending);
+        (await provider.CreateRefundAsync(refund, ct)).ProviderRefundId.Should().Be(pending.ProviderRefundId);
+        (await provider.CreateRefundAsync(refund with { Currency = "USD" }, ct)).ErrorCode.Should().Be("idempotency_conflict");
+        (await provider.CreateRefundAsync(refund with { RefundIdempotencyKey = "duplicate" }, ct))
+            .ErrorCode.Should().Be("charge_already_refunded");
+
+        await provider.SetOutageAsync(true, ct);
+        (await provider.CreateRefundAsync(refund, ct)).Status.Should().Be(PaymentProviderStatus.Unknown);
+        (await provider.GetRefundStatusAsync(lookup, ct)).Status.Should().Be(PaymentProviderStatus.Unknown);
+        await provider.SetOutageAsync(false, ct);
+        (await provider.GetRefundStatusAsync(lookup with { ExpectedAmount = 201 }, ct)).ErrorCode.Should().Be("refund_mismatch");
+        var recovered = await provider.GetRefundStatusAsync(lookup with
+        {
+            RefundIdempotencyKey = "", ProviderRefundId = pending.ProviderRefundId
+        }, ct);
+        recovered.Status.Should().Be(PaymentProviderStatus.Succeeded);
+        recovered.ProviderRefundId.Should().Be(pending.ProviderRefundId);
+        (await provider.CreateRefundAsync(refund, ct)).Status.Should().Be(PaymentProviderStatus.Succeeded);
+    }
+
     private sealed class MutableClock(DateTime initialUtc) : TimeProvider
     {
         private DateTimeOffset _now = new(DateTime.SpecifyKind(initialUtc, DateTimeKind.Utc));
