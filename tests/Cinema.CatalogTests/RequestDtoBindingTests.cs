@@ -27,6 +27,7 @@ namespace Cinema.CatalogTests;
 
 public class RequestDtoBindingTests
 {
+    private static readonly string AdminId = Guid.NewGuid().ToString();
     private const string SessionId = "63f4b838-c734-4486-9794-7735d040e32b";
     private const string SeatId = "6af05b6e-31c4-4c3f-8356-057274eea746";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -123,7 +124,7 @@ public class RequestDtoBindingTests
         if (expected == HttpStatusCode.BadRequest)
             await service.DidNotReceive().ModifyPointsAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         else
-            await service.Received(1).ModifyPointsAsync(Guid.Parse(SessionId), "test-admin", Arg.Any<int>(), "test reason", Arg.Any<CancellationToken>());
+            await service.Received(1).ModifyPointsAsync(Guid.Parse(SessionId), AdminId, Arg.Any<int>(), "test reason", Arg.Any<CancellationToken>());
     }
 
     private static Task<HttpResponseMessage> PostAsync(HttpClient client, string path, string json) =>
@@ -159,7 +160,7 @@ public class RequestDtoBindingTests
         app.Use((context, next) =>
         {
             context.User = new ClaimsPrincipal(new ClaimsIdentity(
-                [new Claim(ClaimTypes.NameIdentifier, "test-admin"), new Claim(ClaimTypes.Role, "Admin"), new Claim(ClaimTypes.Role, "User")], "test"));
+                [new Claim(ClaimTypes.NameIdentifier, AdminId), new Claim(ClaimTypes.Role, "Admin"), new Claim(ClaimTypes.Role, "User")], "test"));
             return next(context);
         });
         app.UseAuthorization();
