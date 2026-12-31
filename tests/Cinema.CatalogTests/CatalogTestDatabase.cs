@@ -3,6 +3,7 @@ using Cinema.Catalog.Domain.Entities;
 using Cinema.Catalog.Infrastructure.Persistence.Configurations;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using NSubstitute;
 using Xunit;
@@ -30,7 +31,7 @@ internal sealed class CatalogTestDatabase : IAsyncDisposable
         Context.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(call => db.SaveChangesAsync(call.Arg<CancellationToken>()));
     }
 
-    public static async Task<CatalogTestDatabase> CreateAsync()
+    public static async Task<CatalogTestDatabase> CreateAsync(bool rejectUnboundedIncludes = false)
     {
         string? connection = Environment.GetEnvironmentVariable("CINEMA_CATALOG_TEST_CONNECTION");
         if (string.IsNullOrWhiteSpace(connection))
@@ -47,9 +48,11 @@ internal sealed class CatalogTestDatabase : IAsyncDisposable
             await create.ExecuteNonQueryAsync();
         }
         builder.Database = name;
-        DbContextOptions<CatalogDbContext> options = new DbContextOptionsBuilder<CatalogDbContext>()
-            .UseNpgsql(builder.ConnectionString, postgres => postgres.UseVector()).UseSnakeCaseNamingConvention().Options;
-        CatalogTestDatabase result = new(admin, name, new CatalogDbContext(options));
+        var options = new DbContextOptionsBuilder<CatalogDbContext>()
+            .UseNpgsql(builder.ConnectionString, postgres => postgres.UseVector()).UseSnakeCaseNamingConvention();
+        if (rejectUnboundedIncludes)
+            options.ConfigureWarnings(w => w.Throw(RelationalEventId.MultipleCollectionIncludeWarning));
+        CatalogTestDatabase result = new(admin, name, new CatalogDbContext(options.Options));
         try { await result.Db.Database.EnsureCreatedAsync(); return result; }
         catch { await result.DisposeAsync(); throw; }
     }

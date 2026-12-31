@@ -1,8 +1,6 @@
 import { toolPath } from './tool-path.mjs';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeFileSync } from 'node:fs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const project = 'tests/Cinema.OrdersTests';
@@ -32,6 +30,7 @@ function dotnet(args) {
   }
   return run.stdout;
 }
+if (process.argv.length > 2) throw new Error('recovery-probe writes JSON to stdout and accepts no arguments');
 if (!process.env.CINEMA_TEST_POSTGRES_CONNECTION) throw new Error('Isolated cinema_orders_test_* database required');
 dotnet(['build', project, '--no-restore', '-c', 'Release']);
 const output = dotnet([project + '/bin/Release/net10.0/Cinema.OrdersTests.dll',
@@ -43,5 +42,4 @@ const results = Object.entries(checks).map(([id, method]) => ({
 const missing = results.filter(row => row.passed === 0);
 if (missing.length) throw new Error('Missing recovery evidence: ' + missing.map(row => row.id).join(', '));
 const json = JSON.stringify({ scope: 'Platform isolated tests', results }, null, 2);
-if (process.argv[2]) writeFileSync(resolve(process.argv[2]), json);
 console.log(json);

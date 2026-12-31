@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Cinema.Application.Sessions.Commands.CancelSession;
 using Cinema.Application.Sessions.Commands.CreateSession;
 using Cinema.Application.Sessions.Commands.Lifecycle;
@@ -116,6 +117,6 @@ public class SessionsController : ApiController
 }
 
 public sealed record InterruptSessionRequest(string Reason);
-public sealed record ResumeSessionRequest(int DelayMinutes, string? Note = null);
+public sealed record ResumeSessionRequest([property: JsonRequired] int DelayMinutes, string? Note = null);
 public sealed record CancelEmergencySessionRequest(string? Reason = null);
-public sealed record UpdateSalesWindowRequest(DateTime SalesOpenAtUtc);
+public sealed record UpdateSalesWindowRequest([property: JsonRequired] DateTime SalesOpenAtUtc);

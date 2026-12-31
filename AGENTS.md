@@ -171,6 +171,13 @@ dotnet ef database update --project src/Cinema.Infrastructure --startup-project 
 docker-compose up -d # Spins up Postgres, Redis, RabbitMQ
 ```
 
+## Review checks
+
+- Distinguish omitted JSON fields from explicit zero and false in payment and scheduling requests. Exercise model binding through HTTP, including omitted fields, before asserting domain behavior.
+- For EF queries loading sibling collections, check the generated SQL on PostgreSQL. Prefer projection or a split query when rows multiply. Paginate with a unique final ordering key.
+- Emit CLI reports to stdout by default. Validate any supported destination before starting expensive work. Test invalid arguments without touching a database.
+- Verify the latest PR commit and Sonar project key. Record skipped reviews separately. Split large independent changes where practical and review uncovered files manually. Preserve coverage thresholds.
+
 ---
 
 **Last Updated**: 2026-10-14

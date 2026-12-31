@@ -20,6 +20,7 @@ public class GetMovieByIdQueryHandler(IApplicationDbContext context)
 
         var movie = await context.Movies
             .AsNoTracking()
+            .AsSplitQuery()
             .Include(m => m.MovieGenres)
                 .ThenInclude(mg => mg.Genre)
             .Include(m => m.MovieCountries)

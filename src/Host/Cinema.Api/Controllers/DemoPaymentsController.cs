@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Globalization;
 using System.Net;
 using Cinema.Application.Common.Interfaces;
@@ -327,7 +328,7 @@ public sealed record PrepareDemoPaymentRequest(
 
 public sealed record ResolveDemoPaymentRequest(
     string PaymentIdOrKey,
-    bool Approved,
+    [property: JsonRequired] bool Approved,
     string? DeclineReasonCode = null,
     bool TriggerWebhook = true);
 

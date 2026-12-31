@@ -50,9 +50,26 @@ public class ManualMovieTests
             NullLogger<CreateMovieCommandHandler>.Instance);
 
     [Fact]
+    public async Task Movies_with_the_same_year_and_title_have_stable_page_boundaries()
+    {
+        await using CatalogTestDatabase db = await CatalogTestDatabase.CreateAsync(rejectUnboundedIncludes: true);
+        var create = Handler(db);
+        var ids = new List<Guid>();
+        for (var i = 0; i < 3; i++)
+            ids.Add((await create.Handle(Basic, Ct)).Value);
+        db.Db.ChangeTracker.Clear();
+
+        var handler = new GetMoviesWithPaginationQueryHandler(db.Context);
+        var first = await handler.Handle(new(PageNumber: 1, PageSize: 2), Ct);
+        var second = await handler.Handle(new(PageNumber: 2, PageSize: 2), Ct);
+        first.Value.Items.Concat(second.Value.Items).Select(movie => movie.Id.Value)
+            .Should().Equal(ids.Order());
+    }
+
+    [Fact]
     public async Task Basic_creation_defaults_external_id_and_rating_and_is_retrievable_and_listed()
     {
-        await using CatalogTestDatabase db = await CatalogTestDatabase.CreateAsync();
+        await using CatalogTestDatabase db = await CatalogTestDatabase.CreateAsync(rejectUnboundedIncludes: true);
         IBackgroundJobClient jobs = Substitute.For<IBackgroundJobClient>();
         var result = await Handler(db, jobs: jobs).Handle(Basic, Ct);
         result.IsSuccess.Should().BeTrue();
@@ -176,7 +193,7 @@ public class ManualMovieTests
     [Fact]
     public async Task Details_can_replace_or_clear_genres_cast_and_age_without_clearing_images()
     {
-        await using CatalogTestDatabase db = await CatalogTestDatabase.CreateAsync();
+        await using CatalogTestDatabase db = await CatalogTestDatabase.CreateAsync(rejectUnboundedIncludes: true);
         Genre genre = Genre.Create(null, "Drama");
         db.Db.Add(genre);
         await db.Db.SaveChangesAsync(Ct);

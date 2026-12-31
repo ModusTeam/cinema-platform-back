@@ -18,6 +18,7 @@ public class UpdateMovieDetailsCommandHandler(IApplicationDbContext context, Man
     {
         var movieId = new EntityId<Movie>(request.Id);
         var movie = await context.Movies
+            .AsSplitQuery()
             .Include(m => m.MovieGenres)
             .Include(m => m.MovieCountries)
             .FirstOrDefaultAsync(m => m.Id == movieId, ct);
